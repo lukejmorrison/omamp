@@ -177,6 +177,57 @@ Item {
     Skin.setWinamp({ winampShowPl: true, winampShadePl: false })
     shown()
   }
+  function findPlaylist(targetUri) {
+    if (!service || !targetUri) return null
+    if (service.selectedPlaylist && service.selectedPlaylist.uri === targetUri) return service.selectedPlaylist
+    var lists = [service.playlists || [], service.discoverPlaylists || []]
+    for (var l = 0; l < lists.length; l++)
+      for (var i = 0; i < lists[l].length; i++)
+        if (lists[l][i] && lists[l][i].uri === targetUri) return lists[l][i]
+    if (service.lastRadioPlaylist && service.lastRadioPlaylist.uri === targetUri) return service.lastRadioPlaylist
+    return null
+  }
+  function openPlaying() {
+    if (!service) return false
+    var ctx = playingFrom
+    if (ctx && ctx.indexOf("spotify:playlist:") === 0) {
+      var pl = findPlaylist(ctx)
+      if (pl) {
+        var already = kind === "playlist" && item && item.uri === ctx
+        var inPl = !already || !currentUri || !service.playlistItems.length
+          || service.playlistItems.some(function(t) { return t.uri === currentUri })
+        if (inPl) {
+          if (already && view === "pl") return true
+          remember(); fresh(); kind = "playlist"; steer("playlists")
+          if (!already) service.openPlaylist(pl)
+          enter("pl"); return true
+        }
+      }
+      if (kind === "queue" && view === "pl") { service.loadQueue(undefined, undefined, true); return true }
+      remember(); fresh(); kind = "queue"; steer("queue"); service.loadQueue(undefined, undefined, true); enter("pl"); return true
+    }
+    if (ctx && likedUri && ctx === likedUri) {
+      var inLiked = !currentUri || !service.savedTracksLoaded
+        || service.savedTracks.some(function(t) { return t.uri === currentUri })
+      if (inLiked) {
+        if (kind === "liked" && view === "pl") return true
+        remember(); fresh(); kind = "liked"
+        if (panel) panel.libraryType = "tracks"
+        steer("library"); service.loadLibrary("tracks", false); enter("pl"); return true
+      }
+      if (kind === "queue" && view === "pl") { service.loadQueue(undefined, undefined, true); return true }
+      remember(); fresh(); kind = "queue"; steer("queue"); service.loadQueue(undefined, undefined, true); enter("pl"); return true
+    }
+    if (ctx && ctx.indexOf("spotify:album:") === 0 && service.detailItem && service.detailItem.uri === ctx) {
+      if (kind === "detail" && view === "pl") return true
+      remember(); fresh(); kind = "detail"; enter("pl"); return true
+    }
+    if (currentUri || (service.queue && service.queue.length > 0)) {
+      if (kind === "queue" && view === "pl") { service.loadQueue(undefined, undefined, true); return true }
+      remember(); fresh(); kind = "queue"; steer("queue"); service.loadQueue(undefined, undefined, true); enter("pl"); return true
+    }
+    return false
+  }
   function go(next, part) {
     if (!service) return
     part = part || ""
@@ -191,7 +242,10 @@ Item {
       else service.openView("discover", false)
     } else if (next === "find") steer("search")
     else if (next === "set") steer("setup")
-    else if (next === "pl" && kind === "playlist" && !service.selectedPlaylist) { openSongs("liked"); return }
+    else if (next === "pl") {
+      if (openPlaying()) return
+      if (kind === "playlist" && !service.selectedPlaylist) { openSongs("liked"); return }
+    }
     enter(next, part)
     if (next === "find") { searchMore(); searchWanted() }
   }
@@ -334,7 +388,7 @@ Item {
   }
   readonly property string song: (by && title ? by + " - " : "") + title
   readonly property string length: service && service.lengthSeconds > 0 ? clock(service.lengthSeconds) : ""
-  readonly property string marquee: !title ? "OMARCHY SPOTIFY"
+  readonly property string marquee: !title ? "OMAMP"
     : (position ? position + ". " : "") + song + (length ? " (" + length + ")" : "")
   // The rolled-up playlist window. NOW PLAYING already names the song when it is open, so
   // this strip says which list and where in it; alone, it names the song as Winamp did.
