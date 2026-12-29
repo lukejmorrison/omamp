@@ -19,7 +19,7 @@ try:
     from PIL import Image,ImageOps
 except ImportError:
     print(json.dumps(dict(ok=False,message='Importing skins needs python-pillow. Install it and try again.')));sys.exit(1)
-VERSION=12
+VERSION=13
 SIZE=dict(main=(275,116),cbuttons=(136,36),shufrep=(92,85),titlebar=(302,87),posbar=(307,10),volume=(68,433),pledit=(280,186),monoster=(58,24),text=(155,18),playpaus=(42,9),numbers=(90,13),genex=(47,30))
 EXTRA=('balance','gen','eqmain','eq_ex')                                        # used when they are there, never missed
 # The pointers a skin may bring: MAIN, rolled up (ws), the equalizer (eq) and the playlist (p).
@@ -711,6 +711,14 @@ art=lambda t,dx,dy:frozenset((x+dx,y+dy) for y,l in enumerate(t.split()) for x,c
 HEART=art('..###...###.. .#####.#####. ############# ############# ############# .###########. ..#########.. ...#######... ....#####.... .....###..... ......#......',1,3)
 HEARTI=art('..#.....#.. .###...###. #####.##### ########### .#########. ..#######.. ...#####... ....###.... .....#.....',2,4)
 # ---------------------------------------------------------------- the skin
+def pl_times_w(im):
+    """Inner width of PLEDIT.BMP's bottom-right selected/total time box (starts at x=8, default 88)."""
+    rgb_im=im.convert('RGB');bg=rgb_im.getpixel((20,13))
+    diff=lambda a,b:sum(abs(p-q) for p,q in zip(a,b))
+    if any(diff(rgb_im.getpixel((x,y)),bg)>35 for x in range(10,45) for y in range(12,16)):return 88
+    for x in range(48,93):
+        if all(diff(rgb_im.getpixel((x,y)),bg)>50 for y in range(11,17)):return max(44,x-10)
+    return 88
 def build(path,N,slug,name,fonts,digest='',file=''):
     """Fills the empty folder N. Returns what was borrowed, what color was moved to be readable, and the lowest contrast."""
     S=Sheets(path);X=cut(S,N+'/art');T=S.txt;moved=[];preview(S,N+'/preview.png')
@@ -764,7 +772,7 @@ def build(path,N,slug,name,fonts,digest='',file=''):
      player=F('card',16,60,7,60,tile=True,bottom=5,head=14,room=76,cover=64,screen=4,crest=dict(art='cardtitle',y=0),titleKeys=dict(side=11,top=3,step=10,size=9),strip=dict(art='cardread',more='stereo',at=wide('cardread')+4,badge='badge',high=20,lead=5)),
      now=F('now',3,1,1,1,bottom=8,bleed=2),menu=F('menu',6),notice=F('notice',6),ok=F('ok',2),warn=F('warn',2),bad=F('bad',2),keycap=F('key',4),chip=F('chip',2))
     EV=dict(playPause='spectrum-burst',like='bolt-glint',volume='peak-hold-lamps',theme='none',remove='none',undo='none',sort='none',loading='none',sleep='none')
-    json.dump(dict(schema=1,id=slug,name=name,version=VERSION,source=dict(file=(file or os.path.basename(path))[:200],sha256=digest),wszDeck=True,eq=bool(X['eq_line']),cursors=pointers(S.files,N+'/art'),titles=os.path.isfile(N+'/art/a-title-now.png'),stageTitle=os.path.isfile(N+'/art/a-title-stage.png'),font=font_family,fonts=['regular.ttf','bold.ttf'],keyFont=key_family,keyFontFile='key.ttf',keyFontUnits=8,fontSize=12,defaultMode='a',nightMode='a',themes={'*':'a'},
+    json.dump(dict(schema=1,id=slug,name=name,version=VERSION,source=dict(file=(file or os.path.basename(path))[:200],sha256=digest),wszDeck=True,eq=bool(X['eq_line']),plTimesW=pl_times_w(S.cut('pledit',126,72,150,38)),cursors=pointers(S.files,N+'/art'),titles=os.path.isfile(N+'/art/a-title-now.png'),stageTitle=os.path.isfile(N+'/art/a-title-stage.png'),font=font_family,fonts=['regular.ttf','bold.ttf'],keyFont=key_family,keyFontFile='key.ttf',keyFontUnits=8,fontSize=12,defaultMode='a',nightMode='a',themes={'*':'a'},
      smooth=True,pixel=1.5,radius=0,corner=0,gauge='sprite',seekHigh=10,levelHigh=6,keyHigh=23,goHigh=24,coverCard=False,signs=dict(chevron=chr(0xF0140)),keys=keysize,bank=dict(size=27,cap=27,play=27,toggle=27,gap=0,part=5,pad=0,drop=1,lead=3,room=[262,228]),grip=14,seekGrip=29,typeScale=dict(caption=11,brand=11,bodySmall=11,body=12,subtitle=13,title=15,displayLarge=14,icon=16),
      slices=dict(key=4,go=4,cap=4,on=2,navOver=1,field=3,bar=2,strip=4,pick=3,cover=2,toggle=6,chosen=6,quiet=4,off=4),palettes=dict(a=P),frames=FR,moveset=dict(profile='winamp',feel='mechanical',events=EV,sound='off',calmSwitch=True)),open(N+'/skin.json','w'),indent=1,ensure_ascii=False)
     low=min((ratio(P[k],g),k) for k,gs in dict(ink=list_+alert+[X['screen']],dim=list_+alert+[X['screen']],accent=list_,gold=[black],tabInk=[X['dk_fill'],X['dk_over']],boxInk=[box],chosenInk=[X['ch_fill']],nowInk=[sel],nowDim=[sel],titleInk=[black],titleDim=[black],keyInk=[X['dk_fill'],X['dk_over']],keyDownInk=[X['dk_down']],quietInk=[X['q_fill']],offInk=[X['off_fill']],goInk=[X['ch_fill'],X['dk_over']],goDownInk=[X['dk_down']],barInk=bar,logo=bar,bad=list_,titleBad=[black]).items() for g in gs)

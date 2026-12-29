@@ -882,7 +882,18 @@ WinampFrame {
     y: root.height - (low + 4) * root.unit - Math.round(height / 2 * Skin.dpr) / Skin.dpr
     color: Skin.worn.boxInk || Skin.worn.ink
   }
-  Readout { x: root.width - 142 * root.unit; width: 88 * root.unit; low: 20; elide: Text.ElideRight; text: root.model ? root.model.times : "" }
+  Readout {
+    x: root.width - 142 * root.unit
+    width: (Skin.pack && Skin.pack.plTimesW > 0 ? Skin.pack.plTimesW : 88) * root.unit
+    height: Math.max(1, Math.round(8 * root.unit))
+    low: 20
+    clip: true
+    verticalAlignment: Text.AlignVCenter
+    fontSizeMode: Text.HorizontalFit
+    minimumPixelSize: Math.max(1, Math.round(5 * root.unit))
+    elide: Text.ElideRight
+    text: root.model ? root.model.times : ""
+  }
   Readout { x: root.width - 67 * root.unit - width; low: 7; text: root.service && root.model.hasTrack ? String(Math.floor(root.service.positionSeconds / 60)) : "" }
   Readout {
     x: root.width - 54 * root.unit - width
