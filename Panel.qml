@@ -5159,7 +5159,7 @@ Item {
       if (root.winampFloating) {
         var ov = winampWindows.item
         if (!ov) return "pass"
-        if (ov.hovered || ov.hits(cx, cy)) {
+        if (ov.hovered || ov.hits(cx, cy, "")) {
           Skin.setWinamp({ winampMode: "tiled" })
           return "tiled"
         }
@@ -5168,6 +5168,17 @@ Item {
       if (window.active || winampRackHover.hovered) {
         Skin.setWinamp({ winampMode: "floating" })
         return "floating"
+      }
+      return "pass"
+    }
+    function closeFloating(cx: real, cy: real, mon: string): string {
+      if (!root.opened || !root.winampOn || !root.winampFloating) return "pass"
+      var ov = winampWindows.item
+      if (!ov) return "pass"
+      if (ov.onScreen(mon) && (ov.hovered || ov.hits(cx, cy, mon))) {
+        if (winamp && winamp.stageFull) winamp.stageFull = false
+        root.requestClose()
+        return "closed"
       }
       return "pass"
     }

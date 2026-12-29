@@ -33,10 +33,17 @@ PanelWindow {
   readonly property bool modal: menu.shown || lyrics.visible || moving
   property bool moving: false
   readonly property bool hovered: mainHover.hovered || eqHover.hovered || artHover.hovered || lowHover.hovered || stageHover.hovered
-  function hits(px, py) {
+  function onScreen(mon) {
+    return !mon || !root.screen || !root.screen.name || mon === root.screen.name
+  }
+  function hits(px, py, mon) {
+    if (!onScreen(mon)) return false
     if (!(px >= 0 && py >= 0)) return false
+    if (root.modal) return px <= root.width && py <= root.height
     return open().some(function(id) {
-      var b = root.box(id)
+      var b = id === "stage" && root.full
+        ? { x: root.leftEdge, y: root.topEdge, w: root.rightEdge - root.leftEdge, h: root.lowEdge - root.topEdge }
+        : root.box(id)
       return px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h
     })
   }
