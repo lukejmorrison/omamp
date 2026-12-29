@@ -168,7 +168,47 @@ Item {
   // "lyrics", "lyrics-vis" (karaoke over a visualizer) or "vis"; and which visualizer.
   property string winampStageMode: "lyrics"
   property string winampStageVis: "milkdrop"
-  readonly property var winampVisuals: ["milkdrop", "horizon", "spectrum", "wire", "scope", "rain"]
+  readonly property string visualizersRoot: Quickshell.env("OMAMP_VISUALIZERS_DIR")
+    || Quickshell.env("OMARCHY_SPOTIFY_VISUALIZERS_DIR")
+    || (Quickshell.env("HOME") + "/.local/share/omamp/visualizers")
+  readonly property var builtinVisualizers: [
+    { id: "milkdrop", name: "MILKDROP", style: 0, order: 10, builtin: true },
+    { id: "horizon",  name: "HORIZON",  style: 1, order: 20, builtin: true },
+    { id: "spectrum", name: "SPECTRUM", style: 2, order: 30, builtin: true },
+    { id: "wire",     name: "3D WIRE",  style: 3, order: 40, builtin: true },
+    { id: "scope",    name: "SCOPE",    style: 4, order: 50, builtin: true },
+    { id: "rain",     name: "RAIN",     style: 5, order: 60, builtin: true }
+  ]
+  readonly property var winampVisualizerCatalog: {
+    var out = [], byId = ({})
+    builtinVisualizers.forEach(function(v) { byId[v.id] = v; out.push(v) })
+    var doc = null
+    if (vizIndexFile.text) { try { doc = JSON.parse(vizIndexFile.text) } catch (e) { doc = null } }
+    var items = doc && Array.isArray(doc.visualizers) ? doc.visualizers : []
+    items.forEach(function(raw, idx) {
+      if (!raw || typeof raw !== "object") return
+      var id = String(raw.id || "").trim()
+      var qsb = String(raw.qsb || "").trim()
+      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id)) return
+      if (!qsb || qsb.indexOf("/") >= 0 || qsb.indexOf("\\") >= 0 || qsb.indexOf("..") >= 0 || !/\.frag\.qsb$/i.test(qsb)) return
+      if (byId[id]) return
+      var style = Number(raw.style)
+      var order = Number(raw.order)
+      var entry = {
+        id: id,
+        name: String(raw.name || id.toUpperCase()).slice(0, 24),
+        style: isFinite(style) ? Math.max(0, Math.min(5, Math.floor(style))) : 0,
+        order: isFinite(order) ? order : 100 + idx,
+        builtin: false,
+        url: "file://" + visualizersRoot + "/" + qsb
+      }
+      byId[id] = entry
+      out.push(entry)
+    })
+    out.sort(function(a, b) { return a.order !== b.order ? a.order - b.order : a.id.localeCompare(b.id) })
+    return out
+  }
+  readonly property var winampVisuals: winampVisualizerCatalog.map(function(v) { return v.id })
   // The equalizer as it was left: -1 to 1 for the preamp and each of the ten bands. It is a
   // picture of one; the sound does not go through here.
   property bool winampEqOn: true
@@ -214,10 +254,15 @@ Item {
     winampShowStage = source.winampShowStage === true
     winampShadeStage = source.winampShadeStage === true
     // Kept by the version before: a visualizer was a mode of its own, and three had other names.
-    function visual(name) { var now = ({ wave: "scope", plasma: "milkdrop", tunnel: "horizon" })[name] || name; return winampVisuals.indexOf(now) >= 0 ? now : "" }
-    var alone = visual(source.winampStageMode)
+    function visual(name, allowCustom) {
+      var now = ({ wave: "scope", plasma: "milkdrop", tunnel: "horizon" })[name] || name
+      if (typeof now !== "string") return ""
+      if (winampVisuals.indexOf(now) >= 0) return now
+      return allowCustom && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(now) && ["lyrics", "lyrics-vis", "vis"].indexOf(now) < 0 ? now : ""
+    }
+    var alone = visual(source.winampStageMode, false)
     winampStageMode = alone ? "vis" : ["lyrics-vis", "vis"].indexOf(source.winampStageMode) >= 0 ? source.winampStageMode : "lyrics"
-    winampStageVis = alone || visual(source.winampStageVis) || "milkdrop"
+    winampStageVis = alone || visual(source.winampStageVis, true) || "milkdrop"
     winampEqOn = source.winampEqOn !== false
     winampEqAuto = source.winampEqAuto === true
     function level(n) { return typeof n === "number" && isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0 }
@@ -558,6 +603,7 @@ Item {
     onLoadFailed: root.stateRead = true
   }
   Commons.WatchedFile { id: packFile; path: root.directory !== "" ? root.directory + "/skin.json" : "" }
+  Commons.WatchedFile { id: vizIndexFile; path: root.visualizersRoot + "/index.json" }
   Commons.WatchedFile {
     id: themeFile
     path: Quickshell.env("HOME") + "/.local/state/omarchy/current/theme.name"

@@ -11,6 +11,12 @@ Item {
   property string mode: "milkdrop"
   property bool playing: false
   readonly property var kinds: ({ milkdrop: 0, horizon: 1, spectrum: 2, wire: 3, scope: 4, rain: 5 })
+  readonly property var entry: {
+    var list = Skin.winampVisualizerCatalog || []
+    for (var i = 0; i < list.length; i++) if (list[i].id === mode) return list[i]
+    return list.length ? list[0] : ({ id: "milkdrop", name: "MILKDROP", style: 0, builtin: true })
+  }
+  readonly property bool customEntry: !!entry && !entry.builtin && !!entry.url
   readonly property var colors: Visuals.palette(Skin.worn)
   readonly property color ground: colors.ground
   readonly property bool shown: visible && !!Window.window && Window.window.visible
@@ -54,11 +60,11 @@ Item {
     var heard = WinampAudio, sound = { bands: heard.bands32, wave: heard.wave, energy: heard.energy, bass: heard.bass, mid: heard.mid, treble: heard.treble, kick: heard.kick, snare: heard.snare, kicks: heard.kicks }
     if (!moving) sound = Visuals.still()
     var s = memory, news = Visuals.move(s, step, sound)
-    if (mode === "horizon") news.forEach(row)
+    if (mode === "horizon" || customEntry) news.forEach(row)
     picture.b0 = square(s.bands, 0); picture.b1 = square(s.bands, 16)
-    if (mode === "spectrum") { picture.p0 = square(s.peaks, 0); picture.p1 = square(s.peaks, 16) }
-    if (mode === "rain") { picture.f0 = square(s.fall, 0); picture.f1 = square(s.fall, 16) }
-    if (mode === "milkdrop" || mode === "scope") { picture.w0 = square(s.wave, 0); picture.w1 = square(s.wave, 16); picture.w2 = square(s.wave, 32) }
+    if (mode === "spectrum" || customEntry) { picture.p0 = square(s.peaks, 0); picture.p1 = square(s.peaks, 16) }
+    if (mode === "rain" || customEntry) { picture.f0 = square(s.fall, 0); picture.f1 = square(s.fall, 16) }
+    if (mode === "milkdrop" || mode === "scope" || customEntry) { picture.w0 = square(s.wave, 0); picture.w1 = square(s.wave, 16); picture.w2 = square(s.wave, 32) }
     picture.energy = s.energy; picture.bass = s.bass; picture.mid = s.mid; picture.treble = s.treble
     picture.kick = sound.kick; picture.snare = sound.snare
     picture.ring = s.ring; picture.ring2 = s.ring2; picture.spin = s.spin; picture.travel = s.travel; picture.head = s.head
@@ -106,7 +112,7 @@ Item {
     property matrix4x4 h5; property matrix4x4 h6; property matrix4x4 h7; property matrix4x4 h8; property matrix4x4 h9
     property matrix4x4 h10; property matrix4x4 h11; property matrix4x4 h12; property matrix4x4 h13; property matrix4x4 h14
     property matrix4x4 h15; property matrix4x4 h16; property matrix4x4 h17; property matrix4x4 h18; property matrix4x4 h19
-    fragmentShader: Qt.resolvedUrl("shaders/" + (root.kinds[root.mode] !== undefined ? root.mode : "milkdrop") + ".frag.qsb")
+    fragmentShader: root.customEntry ? root.entry.url : Qt.resolvedUrl("shaders/" + (root.kinds[root.mode] !== undefined ? root.mode : "milkdrop") + ".frag.qsb")
   }
   ShaderEffectSource {
     id: feed
@@ -173,7 +179,7 @@ Item {
     blending: false
     property var picture: root.homed ? feed : null
     property var letters: root.homed ? sheet : null
-    property real kind: root.kinds[root.mode] || 0
+    property real kind: root.entry ? root.entry.style : 0
     property real time: 0
     property real pitch: root.pitch
     property real kick: 0

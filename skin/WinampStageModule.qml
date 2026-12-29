@@ -26,7 +26,7 @@ WinampFrame {
   readonly property bool sung: mode !== "vis"
   readonly property bool pictured: mode !== "lyrics"
   readonly property var modes: [["lyrics", "LYRICS"], ["lyrics-vis", "KARAOKE"], ["vis", "VISUAL"]]
-  readonly property var pictures: [["milkdrop", "MILKDROP"], ["horizon", "HORIZON"], ["spectrum", "SPECTRUM"], ["wire", "3D WIRE"], ["scope", "SCOPE"], ["rain", "RAIN"]]
+  readonly property var pictures: Skin.winampVisualizerCatalog.map(function(one) { return [one.id, one.name] })
   readonly property int at: Math.max(0, pictures.findIndex(function(one) { return one[0] === picture }))
   readonly property alias view: view
   readonly property alias visual: visual

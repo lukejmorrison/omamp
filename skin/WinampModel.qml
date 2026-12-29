@@ -203,8 +203,8 @@ Item {
           enter("pl"); return true
         }
       }
-      if (kind === "queue" && view === "pl") { service.loadQueue(undefined, undefined, true); return true }
-      remember(); fresh(); kind = "queue"; steer("queue"); service.loadQueue(undefined, undefined, true); enter("pl"); return true
+      if (kind === "queue" && view === "pl") { if (!queueJumping) service.loadQueue(undefined, undefined, true); return true }
+      remember(); fresh(); kind = "queue"; steer("queue"); if (!queueJumping) service.loadQueue(undefined, undefined, true); enter("pl"); return true
     }
     if (ctx && likedUri && ctx === likedUri) {
       var inLiked = !currentUri || !service.savedTracksLoaded
@@ -215,16 +215,16 @@ Item {
         if (panel) panel.libraryType = "tracks"
         steer("library"); service.loadLibrary("tracks", false); enter("pl"); return true
       }
-      if (kind === "queue" && view === "pl") { service.loadQueue(undefined, undefined, true); return true }
-      remember(); fresh(); kind = "queue"; steer("queue"); service.loadQueue(undefined, undefined, true); enter("pl"); return true
+      if (kind === "queue" && view === "pl") { if (!queueJumping) service.loadQueue(undefined, undefined, true); return true }
+      remember(); fresh(); kind = "queue"; steer("queue"); if (!queueJumping) service.loadQueue(undefined, undefined, true); enter("pl"); return true
     }
     if (ctx && ctx.indexOf("spotify:album:") === 0 && service.detailItem && service.detailItem.uri === ctx) {
       if (kind === "detail" && view === "pl") return true
       remember(); fresh(); kind = "detail"; enter("pl"); return true
     }
     if (currentUri || (service.queue && service.queue.length > 0)) {
-      if (kind === "queue" && view === "pl") { service.loadQueue(undefined, undefined, true); return true }
-      remember(); fresh(); kind = "queue"; steer("queue"); service.loadQueue(undefined, undefined, true); enter("pl"); return true
+      if (kind === "queue" && view === "pl") { if (!queueJumping) service.loadQueue(undefined, undefined, true); return true }
+      remember(); fresh(); kind = "queue"; steer("queue"); if (!queueJumping) service.loadQueue(undefined, undefined, true); enter("pl"); return true
     }
     return false
   }
@@ -266,7 +266,7 @@ Item {
     remember()
     fresh()
     kind = which
-    if (which === "queue") { steer("queue"); if (service) service.loadQueue() }
+    if (which === "queue") { steer("queue"); if (service && !queueJumping) service.loadQueue() }
     else if (own) { steer("library"); WinampHistory.refresh() }
     else {
       if (panel) panel.libraryType = which === "episodes" ? "episodes" : "tracks"
@@ -369,6 +369,7 @@ Item {
   }
   // "Up next" needs the queue; ask once for each song.
   function freshQueue() {
+    if (queueJumping) return
     if (service && service.accountConnected && Skin.winampShowArt && !Skin.winampShadeArt) service.loadQueue(undefined, undefined, true)
   }
   onActiveChanged: if (active) { follow(); freshQueue() } else { menu = null; lyricsPrompt = false; stageFull = false }
@@ -408,8 +409,91 @@ Item {
     for (var i = 0; i < q.length; i++) if (q[i].uri !== currentUri) return q[i]
     return null
   }
+  // --- jumping to a song further down Spotify's queue ----------------------------
+  // PUT /me/player/play does not consume Spotify's manual queue, so clicking row k
+  // in Queue via playItem leaves earlier queued songs on Spotify's server and refills
+  // them on the next loadQueue(). Stepping forward k + 1 times consumes them cleanly.
+  property bool queueJumping: false
+  property int queueJumpSerial: 0
+  property int queueJumpLeft: 0
+  property bool queueJumpLocal: false
+  function cancelQueueJump() {
+    queueJumpSerial++
+    queueJumping = false
+    queueJumpLeft = 0
+    queueJumpStepTimer.stop()
+    queueJumpSettleTimer.stop()
+  }
+  function finishQueueJump(serial) {
+    if (serial !== queueJumpSerial) return
+    queueJumping = false
+    queueJumpLeft = 0
+    if (!service) return
+    service.loadPlaybackState()
+    service.loadQueue(undefined, undefined, true)
+    queueJumpSettleTimer.restart()
+  }
+  function stepQueueJump(serial) {
+    if (serial !== queueJumpSerial || !service) return
+    if (queueJumpLeft <= 0) { finishQueueJump(serial); return }
+    queueJumpLeft--
+    if (queueJumpLocal) {
+      service.next()
+      if (queueJumpLeft > 0) queueJumpStepTimer.restart()
+      else finishQueueJump(serial)
+      return
+    }
+    var leftAfter = queueJumpLeft
+    service.apiAction("POST", "/me/player/next", service.controlQuery(), null, "", function(ok) {
+      if (serial !== root.queueJumpSerial) return
+      if (!ok) { root.finishQueueJump(serial); return }
+      if (leftAfter > 0) queueJumpStepTimer.restart()
+      else root.finishQueueJump(serial)
+    })
+  }
+  function jumpInQueue(song) {
+    if (!service || !song) return false
+    var q = service.queue || []
+    var qIdx = -1
+    for (var i = 0; i < q.length; i++) if (q[i] === song) { qIdx = i; break }
+    if (qIdx < 0 && song.uri) for (var j = 0; j < q.length; j++) if (q[j] && q[j].uri === song.uri) { qIdx = j; break }
+    if (qIdx < 0) return false
+    cancelQueueJump()
+    var steps = qIdx + 1
+    var serial = queueJumpSerial
+    if (steps === 1) {
+      service.next()
+      queueJumpSettleTimer.restart()
+      return true
+    }
+    service.queue = q.slice(steps)
+    service.queueLoaded = true
+    queueJumping = true
+    queueJumpLeft = steps
+    queueJumpLocal = !!service.sonosControlAvailable
+      || (!service.useRemotePlayback && !!service.hasLocalPlayer && !!service.activePlayer && !!service.activePlayer.canGoNext)
+    stepQueueJump(serial)
+    return true
+  }
+  Timer {
+    id: queueJumpStepTimer
+    interval: root.queueJumpLocal ? 150 : 90
+    repeat: false
+    onTriggered: root.stepQueueJump(root.queueJumpSerial)
+  }
+  Timer {
+    id: queueJumpSettleTimer
+    interval: 650
+    repeat: false
+    onTriggered: {
+      if (!root.service || root.queueJumping) return
+      root.service.loadPlaybackState()
+      root.service.loadQueue(undefined, undefined, true)
+    }
+  }
   function playSong(song, from, context) {
     if (!song || !panel) return
+    cancelQueueJump()
     var custom = Api.playbackUsesVisibleOrder(context, filter, sort)
     // Filtered/sorted Liked Songs still plays inside the Liked Songs collection at this track's URI.
     if (custom && kind === "liked" && context) {
@@ -422,6 +506,8 @@ Item {
     if (view === "find") {
       var hit = found[index]
       playSong(hit, hit ? [hit] : [], "")
+    } else if (kind === "queue") {
+      if (!jumpInQueue(list[index])) playSong(list[index], list, "")
     } else playSong(list[index], list, artist ? "" : uri)
   }
   function playList() {
@@ -430,6 +516,7 @@ Item {
   }
   function deck(key) {
     if (!service || !panel) return
+    if (key !== "eject") cancelQueueJump()
     if (key === "prev") service.previous()
     else if (key === "next") service.next()
     else if (key === "play") { if (!playing) panel.togglePlayback() }
