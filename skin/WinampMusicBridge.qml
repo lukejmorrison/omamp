@@ -109,6 +109,7 @@ Item {
     else if (cmd === "toggle") s.togglePlayback()
     else if (cmd === "next") s.next()
     else if (cmd === "prev") s.previous()
+    else if (cmd === "refresh") { s.loadPlaybackState(); s.loadQueue(undefined, undefined, true) }
     else if (cmd === "seek") {
       if ((value = number(arg, 0, 1000000)) < 0) return "error: seek takes seconds"
       s.seekSeconds(value)
