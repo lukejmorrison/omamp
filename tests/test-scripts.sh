@@ -9,6 +9,10 @@ trap 'rm -rf -- "$test_root"' EXIT
 # provenance. The reviewed source snapshot must not contain an opaque ELF.
 [[ ! -e $source_root/backend/dist/$(uname -m)/omarchy-spotify-backend ]]
 [[ -f $source_root/.github/workflows/release-backend.yml ]]
+# Undo belongs to the stage, under the moves: above them it floats over a look change.
+undo_line=$(grep -n 'id: undoButton' "$source_root/Panel.qml" | cut -d: -f1)
+moves_line=$(grep -n 'id: moves$' "$source_root/Panel.qml" | cut -d: -f1)
+((undo_line < moves_line))
 backend_source_id=$($source_root/scripts/backend-source-id.sh)
 [[ $backend_source_id =~ ^[0-9a-f]{64}$ ]]
 
@@ -223,8 +227,8 @@ printf '%s\n' \
 printf '%s\n' \
   '#!/bin/sh' \
   'printf "%s\n" "$*" >>"${TEST_OMARCHY_LOG:?}"' \
-  'if [ "$*" = "plugin remove quickshell.spotify --yes" ]; then' \
-  '  rm -f -- "$HOME/.config/omarchy/plugins/quickshell.spotify"' \
+  'if [ "$*" = "plugin remove itskaitou.omamp --yes" ]; then' \
+  '  rm -f -- "$HOME/.config/omarchy/plugins/itskaitou.omamp"' \
   'fi' \
   'exit 0' >"$mock_bin/omarchy"
 chmod 755 "$mock_bin/cargo" "$mock_bin/spotifyd" "$mock_bin/systemctl" \
@@ -382,8 +386,8 @@ set -e
 
 # The top-level uninstaller wraps the runtime purge, removes the plugin through
 # Omarchy, clears exact-ID backups, restarts the shell, and remains idempotent.
-plugin_dir="$runtime_home/.config/omarchy/plugins/quickshell.spotify"
-plugin_backup="$runtime_home/.config/omarchy/plugins/.quickshell.spotify.bak.20260827000000"
+plugin_dir="$runtime_home/.config/omarchy/plugins/itskaitou.omamp"
+plugin_backup="$runtime_home/.config/omarchy/plugins/.itskaitou.omamp.bak.20260827000000"
 mkdir -p "$(dirname -- "$plugin_dir")" "$plugin_backup" \
   "$runtime_config/omarchy-spotify" "$runtime_cache/spotifyd" \
   "$runtime_state/omarchy-spotify" "$runtime_session/omarchy-spotify" \
@@ -409,8 +413,8 @@ printf '%s\n' stale >"$runtime_backend/omarchy-spotify-backend"
 [[ ! -e $runtime_config/omarchy-spotify && ! -e $runtime_cache/spotifyd ]]
 [[ ! -e $runtime_state/omarchy-spotify && ! -e $runtime_session/omarchy-spotify ]]
 [[ ! -e $runtime_backend ]]
-grep -qx 'plugin disable quickshell.spotify' "$omarchy_log"
-grep -qx 'plugin remove quickshell.spotify --yes' "$omarchy_log"
+grep -qx 'plugin disable itskaitou.omamp' "$omarchy_log"
+grep -qx 'plugin remove itskaitou.omamp --yes' "$omarchy_log"
 grep -qx 'restart shell' "$omarchy_log"
 
 PATH="$mock_bin:$PATH" \
@@ -424,7 +428,7 @@ TEST_SECRET_LOG="$secret_log" \
 TEST_SYSTEMCTL_LOG="$systemctl_log" \
 TEST_OMARCHY_LOG="$omarchy_log" \
   "$source_root/scripts/uninstall.sh" >/dev/null
-[[ $(grep -c '^plugin remove quickshell.spotify --yes$' "$omarchy_log") -eq 1 ]]
+[[ $(grep -c '^plugin remove itskaitou.omamp --yes$' "$omarchy_log") -eq 1 ]]
 
 mkdir -p "$runtime_state/omarchy-spotify/oauth" "$runtime_cache/spotifyd/oauth"
 printf '%s\n' '{"mock":"credential"}' \
@@ -474,7 +478,7 @@ PATH="$mock_bin:$PATH" \
   "$source_root/scripts/return-from-auth.sh"
 grep -q 'send_shortcut.*address:0xabc' "$handoff_hypr_log"
 grep -q 'focus.*address:0xdef' "$handoff_hypr_log"
-grep -q 'shell summon quickshell.spotify' "$handoff_shell_log"
+grep -q 'shell summon itskaitou.omamp' "$handoff_shell_log"
 
 printf '' >"$handoff_hypr_log"
 TEST_CLIENTS_JSON='[{"address":"0xabc","class":"chromium","title":"Unrelated tab - Chromium"},{"address":"0xdef","class":"org.quickshell","title":"Omarchy Spotify"}]' \
@@ -489,7 +493,7 @@ grep -qx 'umask 077' "$source_root/scripts/spotifyd-auth.sh"
 [[ -x $source_root/scripts/backend-source-id.sh ]]
 [[ -x $source_root/scripts/uninstall.sh ]]
 grep -q 'remove-runtime.sh.*--purge' "$source_root/scripts/uninstall.sh"
-grep -q 'omarchy plugin remove quickshell.spotify --yes' "$source_root/scripts/uninstall.sh"
+grep -q 'omarchy plugin remove itskaitou.omamp --yes' "$source_root/scripts/uninstall.sh"
 grep -q '^## Remove it completely$' "$source_root/README.md"
 grep -q -- '--require-native' \
   "$source_root/scripts/setup-playback.sh"

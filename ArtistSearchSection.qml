@@ -1,7 +1,8 @@
 import QtQuick
 import qs.Commons
-import qs.Commons as Theme
 import qs.Ui
+import "skin"
+import "skin" as Theme
 
 import "Api.js" as Api
 
@@ -116,6 +117,7 @@ Column {
     height: visible ? implicitHeight : 0
     visible: root.loading || root.hasMore
     text: root.loading ? "Loading…" : "Load more"
+    skinQuiet: true
     foreground: Theme.Color.foreground
     enabled: root.hasMore && !root.loading
     onClicked: root.loadMoreRequested()

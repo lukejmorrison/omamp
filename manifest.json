@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "quickshell.spotify",
-  "name": "Omarchy Spotify",
+  "id": "itskaitou.omamp",
+  "name": "omAmp",
   "version": "1.1.0",
-  "author": "QuickshellSpotify",
+  "author": "itskaitou",
   "license": "MIT",
-  "description": "Spotify in Quickshell with all the features you need\u2014using about 60 MB of memory versus roughly 950 MB for the official client.",
+  "description": "Classic Winamp 2.x skinnable Spotify player for Omarchy with drag-and-drop .wsz skins, 60fps audio visualizers, synced karaoke lyrics, local play stats, and an AI DJ CLI.",
   "kinds": [
     "service",
     "bar-widget",
@@ -18,18 +18,20 @@
     "panel": "Panel.qml"
   },
   "barWidget": {
-    "displayName": "Omarchy Spotify",
-    "description": "Spotify in Quickshell with all the features you need\u2014using about 60 MB of memory versus roughly 950 MB for the official client.",
+    "displayName": "omAmp",
+    "description": "Classic Winamp 2.x skinnable Spotify player for Omarchy with drag-and-drop .wsz skins, audio visualizers, synced karaoke lyrics, play stats, and an AI DJ CLI.",
     "category": "Media",
     "aliases": [
       "spotify",
       "music",
-      "player"
+      "player",
+      "winamp",
+      "omamp"
     ],
     "allowMultiple": false,
     "defaultSection": "left",
     "defaults": {
-      "deviceName": "Omarchy Spotify",
+      "deviceName": "omAmp",
       "idleShutdownMinutes": 15,
       "showMiniPlayer": "On",
       "showVinylRecord": "Off",
@@ -39,7 +41,7 @@
       "showTrackTitle": "On",
       "showArtistName": "Off",
       "showPausedTrack": "On",
-      "scrollBarText": "Off",
+      "scrollBarText": "On",
       "scrollSpeed": "1",
       "maxBarTextWidth": "240",
       "fixedBarWidth": "Off",
@@ -161,7 +163,7 @@
           "On",
           "Off"
         ],
-        "defaultValue": "Off"
+        "defaultValue": "On"
       },
       {
         "key": "scrollSpeed",

@@ -2,3 +2,6 @@ scripts/__pycache__/
 **/__pycache__/
 *.pyc
 backend/target/
+.tear-failures/
+tests/tear/node_modules/
+tests/tear/.tear-failures/

@@ -1,7 +1,8 @@
 import QtQuick
 import qs.Commons
-import qs.Commons as Theme
 import qs.Ui
+import "skin"
+import "skin" as Theme
 
 import "Api.js" as Api
 
@@ -47,9 +48,17 @@ Item {
 
   Behavior on opacity { NumberAnimation { duration: 90 } }
 
+  // A skin brackets the control and hangs the key under it, off the icon.
+  NineSlice {
+    anchors.fill: parent
+    visible: Skin.on && root.showWash
+    art: "pick"
+    slice: Skin.slice("pick", 6)
+  }
+
   BorderSurface {
     anchors.fill: parent
-    visible: root.showWash
+    visible: root.showWash && !Skin.on
     radius: Style.cornerRadius
     color: root.washColor
     borderSpec: Border.flat(root.washBorder, Math.max(1, Style.normalBorderWidth))
@@ -57,8 +66,12 @@ Item {
 
   BorderSurface {
     id: keycap
-    anchors.right: parent.right
-    anchors.top: parent.top
+    readonly property bool hung: Skin.on && root.width < Skin.px(64)
+    skin: "chip"
+    anchors.right: hung ? undefined : parent.right
+    anchors.top: hung ? undefined : parent.top
+    x: hung ? Math.round((root.width - width) / 2 / Skin.u) * Skin.u : 0
+    y: hung ? root.height - Skin.px(8) : 0
     anchors.margins: Math.max(1, Style.space(2))
     implicitWidth: keycapText.implicitWidth + Style.space(8)
     implicitHeight: keycapText.implicitHeight + Style.space(3)
@@ -70,7 +83,7 @@ Item {
       id: keycapText
       anchors.centerIn: parent
       text: root.label
-      color: root.hintColor
+      color: Skin.on ? Skin.p.chipInk : root.hintColor
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
       font.bold: true

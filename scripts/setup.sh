@@ -6,7 +6,7 @@ install_spotifyd=0
 force_config=0
 require_native=0
 skip_backend_build=${OMARCHY_SPOTIFY_SKIP_BACKEND_BUILD:-0}
-device_name="Omarchy Spotify"
+device_name="omAmp"
 
 usage() {
   cat <<'EOF'
@@ -175,3 +175,24 @@ if [[ -f $fallback_unit_file ]]; then
 fi
 echo "Installed private config: $config_file"
 echo "Playback remains stopped and will be started on demand by the plugin."
+
+# Install omamp CLI and agent skill symlinks (non-destructive user-space links)
+install -d -m 755 -- "$HOME/.local/bin" "$HOME/.agents/skills"
+ln -sfn -- "$source_root/scripts/omamp" "$HOME/.local/bin/omamp"
+ln -sfn -- "$source_root/skills/omamp" "$HOME/.agents/skills/omamp"
+if [[ -d "$HOME/.claude" ]]; then
+  install -d -m 755 -- "$HOME/.claude/skills"
+  ln -sfn -- "$source_root/skills/omamp" "$HOME/.claude/skills/omamp"
+fi
+echo "Installed CLI: $HOME/.local/bin/omamp"
+echo "Installed agent skill: $HOME/.agents/skills/omamp"
+
+# Seed the bundled MIT default skin (omAmp Classic) if not yet installed
+if [[ -f "$source_root/assets/omamp-classic.wsz" && ! -f "$HOME/.local/share/omamp/skins/omamp-classic/skin.json" ]]; then
+  if python3 -c "import PIL" >/dev/null 2>&1; then
+    python3 -I "$source_root/scripts/import-wsz.py" "$source_root/assets/omamp-classic.wsz" --id omamp-classic --name "omAmp Classic" >/dev/null || true
+    echo "Installed default skin: omAmp Classic"
+  else
+    echo "Note: install python-pillow to enable .wsz Winamp skin importing." >&2
+  fi
+fi

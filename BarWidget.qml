@@ -3,8 +3,10 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import qs.Commons
-import qs.Commons as Theme
+import qs.Commons as Shell
 import qs.Ui
+import "skin"
+import "skin" as Theme
 
 import "Api.js" as Api
 
@@ -15,7 +17,10 @@ BarWidget {
 
   readonly property var spotify: bar && bar.shell
     ? bar.shell.serviceFor("quickshell.spotify") : null
-  readonly property color foreground: bar ? bar.foreground : Theme.Color.foreground
+  readonly property color foreground: bar && !Skin.on ? bar.foreground : Theme.Color.foreground
+  // The bar keeps the shell's own look; a skin only dresses the popup.
+  readonly property string popupFont: Skin.on ? Skin.family
+    : bar ? bar.fontFamily : Style.font.family
   readonly property color muted: Theme.Color.muted
   readonly property string surfaceKey: "spotify-popup-" + String(root)
   readonly property string lyricsRequestKey: surfaceKey + "-lyrics"
@@ -308,6 +313,8 @@ BarWidget {
   }
 
   function openLyrics() {
+    // Winamp skins show lyrics in a window of their own.
+    if (Skin.wszDeck) { openFullPanel({ winamp: "stage" }); return }
     if (!spotify || !spotify.lyricsAvailable) return
     var result = spotify.requestLyrics(lyricsRequestKey)
     if (result !== "opening") {
@@ -363,7 +370,9 @@ BarWidget {
 
   function setVolumeValue(value, live) {
     if (!spotify || !spotify.volumeSupported) return false
+    var before = miniVolumeSlider.shownProgress
     spotify.setVolume(Api.nextVolume(value, 0), live === true)
+    if (live !== true) miniMoves.tide(before)
     return true
   }
 
@@ -373,8 +382,13 @@ BarWidget {
   }
 
   function toggleMute() {
+    var before = miniVolumeSlider.shownProgress
     if (spotify) spotify.toggleMute()
+    miniMoves.tide(before)
   }
+
+  // Shuffle and repeat for the small .wsz deck.
+  WinampToggles { id: miniToggles; service: popup.wszMini ? root.spotify : null }
 
   function activateMiniAction(action) {
     if (action === "help-close") toggleMiniShortcutHelp()
@@ -385,13 +399,13 @@ BarWidget {
     } else if (action === "artist") openCurrentArtist()
     else if (action === "album") openCurrentAlbum()
     else if (action === "like") {
-      if (spotify) spotify.toggleCurrentTrackSaved()
+      likeCurrentTrack()
     } else if (action === "shuffle") {
       if (spotify) spotify.setShuffle(!spotify.shuffle)
     } else if (action === "previous") {
       if (spotify) spotify.previous()
     } else if (action === "play") {
-      if (spotify) spotify.togglePlayback()
+      togglePlayback()
     } else if (action === "next") {
       if (spotify) spotify.next()
     } else if (action === "repeat") {
@@ -466,9 +480,13 @@ BarWidget {
     } else if (ctrl && event.key === Qt.Key_Down) {
       adjustVolume(-0.05)
     } else if (ctrl && !shift && event.key === Qt.Key_S) {
-      if (spotify && !event.isAutoRepeat) spotify.setShuffle(!spotify.shuffle)
+      if (event.isAutoRepeat) { }
+      else if (popup.wszMini) miniToggles.toggleShuffle()
+      else if (spotify) spotify.setShuffle(!spotify.shuffle)
     } else if (ctrl && !shift && event.key === Qt.Key_R) {
-      if (spotify && !event.isAutoRepeat) spotify.cycleRepeat()
+      if (event.isAutoRepeat) { }
+      else if (popup.wszMini) miniToggles.cycleRepeat()
+      else if (spotify) spotify.cycleRepeat()
     } else if (ctrl && shift && event.key === Qt.Key_L) {
       if (!event.isAutoRepeat) openLyrics()
     } else if (ctrl && shift && !alt && event.key === Qt.Key_A) {
@@ -476,7 +494,7 @@ BarWidget {
     } else if (ctrl && shift && !alt && event.key === Qt.Key_B) {
       if (!event.isAutoRepeat) openCurrentAlbum()
     } else if (plain && event.key === Qt.Key_Space) {
-      if (spotify && !event.isAutoRepeat) spotify.togglePlayback()
+      if (spotify && !event.isAutoRepeat) togglePlayback()
     } else if (plain && event.key === Qt.Key_M) {
       if (!event.isAutoRepeat) toggleMute()
     } else if (plain && event.key === Qt.Key_O) {
@@ -511,6 +529,17 @@ BarWidget {
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
+
+  // The bar has long been drawn at its screen's true scale when the player opens.
+  readonly property var barWindow: QsWindow.window
+  readonly property real barScale: barWindow && barWindow.backingWindowVisible ? barWindow.devicePixelRatio : 0
+  onBarScaleChanged: scaleSettle.restart()
+  Timer { id: scaleSettle; interval: 200; onTriggered: if (root.barScale > 0 && root.barWindow.screen) Skin.learnScale(root.barWindow.screen.name, root.barScale) }
+
+  // Both live as long as the bar does: the player itself comes and goes with its window.
+  Binding { target: WinampHistory; property: "service"; value: root.spotify; when: !!root.spotify; restoreMode: Binding.RestoreNone }
+  Binding { target: WinampMusicBridge; property: "service"; value: root.spotify; when: !!root.spotify; restoreMode: Binding.RestoreNone }
+  Binding { target: WinampRepeat; property: "service"; value: root.spotify; when: !!root.spotify; restoreMode: Binding.RestoreNone }
 
   onSettingsChanged: syncSettings()
   onSpotifyChanged: {
@@ -560,9 +589,9 @@ BarWidget {
     bar: root.bar
     text: root.iconOnly ? "" : ""
     hasVisualContent: true
-    slotSize: Style.bar.iconSlot
-    opticalSize: Style.bar.iconCanvas
-    fontSize: root.iconOnly ? Math.round(Style.bar.iconFont * 0.9) : Style.font.body
+    slotSize: Shell.Style.bar.iconSlot
+    opticalSize: Shell.Style.bar.iconCanvas
+    fontSize: root.iconOnly ? Math.round(Shell.Style.bar.iconFont * 0.9) : Shell.Style.font.body
     active: root.spotify && root.spotify.playing
     // Follow the bar's contrast-aware color when transparency changes.
     // Keep root.foreground theme-based for the popup/player surfaces.
@@ -571,51 +600,88 @@ BarWidget {
     tooltipText: root.spotify && root.spotify.hasMedia
       ? root.spotify.title + (root.spotify.artist ? " — " + root.spotify.artist : "")
       : (root.spotify && !root.spotify.accountConnected
-        ? "Set up Omarchy Spotify" : "Omarchy Spotify")
+        ? "Set up omAmp" : "omAmp")
     // Size from the painted glyph and label plus the real inner chrome.
     readonly property real fittedWidth: Math.ceil(barGlyph.width
-      + barContent.spacing + barLabel.implicitWidth + scaledHorizontalMargin * 2)
+      + barContent.spacing + barLabelMetrics.advanceWidth + scaledHorizontalMargin * 2)
     readonly property real barTextCap: root.spotify ? root.spotify.maxBarTextWidth : 240
 
+    // Left-edge anchor snapped to the Spotify icon so the mini-player stays
+    // rock-solid in place while button width naturally tracks the title up to
+    // maxBarTextWidth (keeping the bar icon position and active underline exact).
+    Item {
+      id: popupAnchor
+      x: 0
+      y: 0
+      width: popup.contentWidth
+      height: button.height
+      opacity: 0
+      enabled: false
+    }
+
     fixedWidth: root.vertical ? root.barSize
-      : (root.iconOnly ? Style.bar.iconSlot
+      : (root.iconOnly ? Shell.Style.bar.iconSlot
         : Api.barSlotWidth(root.spotify && root.spotify.fixedBarWidth,
-          barTextCap > 0 ? Style.space(barTextCap) : 0, fittedWidth,
+          barTextCap > 0 ? Shell.Style.space(barTextCap) : 0, fittedWidth,
           root.barSize))
-    fixedHeight: root.vertical && root.iconOnly ? Style.bar.iconSlot : -1
+    fixedHeight: root.vertical && root.iconOnly ? Shell.Style.bar.iconSlot : -1
     clip: true
 
     Row {
       id: barContent
       anchors.centerIn: parent
-      spacing: Style.space(6)
+      spacing: Shell.Style.space(6)
       visible: !root.iconOnly
       enabled: false
 
       OpticalGlyph {
         id: barGlyph
         anchors.verticalCenter: parent.verticalCenter
-        width: Style.space(16)
-        height: Style.space(16)
+        width: Shell.Style.space(16)
+        height: Shell.Style.space(16)
         text: ""
         color: button.foreground
-        fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-        fontSize: Style.font.body
+        fontFamily: root.bar ? root.bar.fontFamily : Shell.Style.font.family
+        fontSize: Shell.Style.font.body
       }
 
       Item {
         id: scrollClip
-        width: Math.max(0, button.width - barGlyph.width
+        readonly property real maxWidth: Math.max(0, button.width - barGlyph.width
           - barContent.spacing - button.scaledHorizontalMargin * 2)
+        width: Math.min(maxWidth, Math.ceil(barLabelMetrics.advanceWidth))
         height: barGlyph.height
         anchors.verticalCenter: parent.verticalCenter
         clip: barLabel.needsScroll
 
         readonly property bool scrolling: root.spotify && root.spotify.scrollBarText
           && barLabel.needsScroll && !root.popupOpen && !root.vertical
-        // Use a wide enough ramp to read as a deliberate fade at bar scale.
+          && !Shell.Style.reduceMotion
+        readonly property real loopGap: Shell.Style.space(48)
+        readonly property real travel: Math.ceil(barLabelMetrics.advanceWidth) + loopGap
+        property bool marqueeMoving: false
+        // Soft right fade whenever text overflows; left edge only fades while moving
+        // so the resting first word stays crisp right beside the Spotify icon.
         readonly property real fadeStop: width > 0
-          ? Math.min(0.2, Style.space(28) / width) : 0
+          ? Math.min(0.18, Shell.Style.space(20) / width) : 0
+        property real leftFadeAlpha: marqueeMoving ? 0.0 : 1.0
+        Behavior on leftFadeAlpha { NumberAnimation { duration: 180 } }
+
+        onScrollingChanged: {
+          if (!scrolling) {
+            marqueeMoving = false
+            barMarquee.x = 0
+          }
+        }
+
+        Connections {
+          target: root
+          function onBarTextChanged() {
+            scrollClip.marqueeMoving = false
+            barMarquee.x = 0
+            if (scrollClip.scrolling) barScrollAnimation.restart()
+          }
+        }
 
         Item {
           id: labelLayer
@@ -630,30 +696,71 @@ BarWidget {
             maskSpreadAtMin: 1
           }
 
-          Text {
-            id: barLabel
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.barText
-            color: button.foreground
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: Style.font.body
-            renderType: Text.NativeRendering
+          TextMetrics {
+            id: barLabelMetrics
+            font: barLabel.font
+            text: barLabel.text
+          }
 
-            readonly property bool needsScroll: implicitWidth > scrollClip.width
+          Item {
+            id: barMarquee
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: scrollClip.scrolling
+              ? Math.ceil(barLabelMetrics.advanceWidth) * 2 + scrollClip.loopGap
+              : scrollClip.width
 
-            // Keep the marquee on the render thread so it remains smooth
-            // without dispatching JavaScript timer callbacks through the
-            // shared shell's main thread.
-            XAnimator on x {
+            Text {
+              id: barLabel
+              x: 0
+              anchors.verticalCenter: parent.verticalCenter
+              width: scrollClip.scrolling
+                ? Math.ceil(barLabelMetrics.advanceWidth) : scrollClip.width
+              elide: scrollClip.scrolling ? Text.ElideNone : Text.ElideRight
+              text: root.barText
+              color: button.foreground
+              font.family: root.bar ? root.bar.fontFamily : Shell.Style.font.family
+              font.pixelSize: Shell.Style.font.body
+              renderType: Text.NativeRendering
+
+              readonly property bool needsScroll: Math.ceil(barLabelMetrics.advanceWidth) > scrollClip.maxWidth
+            }
+
+            Text {
+              visible: scrollClip.scrolling
+              x: scrollClip.travel
+              anchors.verticalCenter: parent.verticalCenter
+              width: Math.ceil(barLabelMetrics.advanceWidth)
+              text: barLabel.text
+              color: barLabel.color
+              font: barLabel.font
+              renderType: barLabel.renderType
+            }
+
+            SequentialAnimation {
               id: barScrollAnimation
               running: scrollClip.scrolling
               loops: Animation.Infinite
-              duration: Math.round(Math.max(6000, implicitWidth * 25)
-                / Math.max(0.25, root.spotify ? root.spotify.scrollSpeed : 1))
-              from: scrollClip.width
-              to: -implicitWidth
-              easing.type: Easing.Linear
-              onStopped: barLabel.x = 0
+              onStopped: {
+                scrollClip.marqueeMoving = false
+                barMarquee.x = 0
+              }
+
+              PropertyAction { target: barMarquee; property: "x"; value: 0 }
+              PropertyAction { target: scrollClip; property: "marqueeMoving"; value: false }
+              PauseAnimation { duration: 1800 }
+              PropertyAction { target: scrollClip; property: "marqueeMoving"; value: true }
+              NumberAnimation {
+                target: barMarquee
+                property: "x"
+                from: 0
+                to: -scrollClip.travel
+                duration: Math.round(Math.max(4000, scrollClip.travel * 38)
+                  / Math.max(0.25, root.spotify ? root.spotify.scrollSpeed : 1))
+                easing.type: Easing.Linear
+              }
+              PropertyAction { target: scrollClip; property: "marqueeMoving"; value: false }
+              PropertyAction { target: barMarquee; property: "x"; value: 0 }
             }
           }
         }
@@ -667,7 +774,7 @@ BarWidget {
             orientation: Gradient.Horizontal
             GradientStop {
               position: 0
-              color: "transparent"
+              color: Qt.rgba(1, 1, 1, scrollClip.leftFadeAlpha)
             }
             GradientStop {
               position: scrollClip.fadeStop
@@ -704,20 +811,114 @@ BarWidget {
     }
   }
 
+  property int optimisticPlayState: -1
+  readonly property bool shownPlaying: optimisticPlayState >= 0
+    ? optimisticPlayState === 1 : !!(spotify && spotify.playing)
+
+  Timer {
+    id: miniOptimisticPlayTimer
+    interval: 2500
+    repeat: false
+    onTriggered: root.optimisticPlayState = -1
+  }
+
+  Connections {
+    target: root.spotify
+    ignoreUnknownSignals: true
+    function onPlayingChanged() {
+      if (!root.spotify || root.optimisticPlayState < 0) return
+      if ((root.optimisticPlayState === 1) === !!root.spotify.playing) {
+        root.optimisticPlayState = -1
+        miniOptimisticPlayTimer.stop()
+      }
+    }
+  }
+
+  function togglePlayback() {
+    if (!spotify || !spotify.playbackStartable) return
+    var on = !shownPlaying
+    optimisticPlayState = on ? 1 : 0
+    miniOptimisticPlayTimer.restart()
+    spotify.togglePlayback()
+    miniMoves.pulse(miniPlayButton, on)
+  }
+  function likeCurrentTrack() {
+    if (!spotify) return
+    var on = !spotify.currentTrackSaved
+    spotify.toggleCurrentTrackSaved()
+    miniMoves.charm(barCurrentTrackLikeButton, null, 0, on)
+  }
+  Binding { target: Skin; property: "keys"; value: root.shortcutModeLatched; when: root.popupOpen }
+  Binding {
+    readonly property var window: root.QsWindow.window
+    target: Skin
+    property: "dpr"
+    value: window ? window.devicePixelRatio : 1
+    when: !!window && window.devicePixelRatio > 0
+    restoreMode: Binding.RestoreNone
+  }
+
   KeyboardPanel {
     id: popup
-    anchorItem: button
+    // The skinned player is one fixed card; help and setup need the room.
+    readonly property bool framed: Skin.on && !root.contextMenuVisible
+      && !root.miniShortcutHelpVisible && !root.lyricsInstallPromptVisible
+      && !!root.spotify && root.spotify.accountConnected
+    readonly property bool wszMini: framed && Skin.wszDeck
+    readonly property bool wszMenu: Skin.wszDeck && root.contextMenuVisible
+    // The same size as the loose windows get on this screen.
+    readonly property var screenOf: root.QsWindow.window ? root.QsWindow.window.screen : null
+    readonly property real wszUnit: !Skin.wszDeck ? 1 : Skin.winampUnit(screenOf ? screenOf.width : 1000, screenOf ? screenOf.height : 625, false)
+    readonly property int dockBottom: framed && Skin.frame("player").bottom !== undefined
+      ? Skin.frame("player").bottom : 6
+    // Room for a title bar in the card's own art.
+    readonly property int cardHead: framed ? Skin.frame("player").head || 0 : 0
+    anchorItem: root.vertical ? button : popupAnchor
     bar: root.bar
     owner: root
     open: root.popupOpen
     focusTarget: miniKeyCatcher
-    contentWidth: fittedContentWidth(Style.space(340))
-    contentHeight: fittedContentHeight(root.contextMenuVisible ? barContextMenu.implicitHeight : root.miniShortcutHelpVisible
-      ? miniShortcutHelp.implicitHeight : contentColumn.implicitHeight)
+    contentWidth: wszMini ? Math.round(275 * wszUnit * Skin.dpr) / Skin.dpr
+      : root.contextMenuVisible ? fittedContentWidth(Style.space(224))
+      : fittedContentWidth(Style.space(framed ? 300 : 340))
+    padding: Skin.on ? 0 : Shell.Style.spacing.popupPadding
+    contentHeight: wszMini ? Math.round((Skin.winampShadeMini ? 14 : 116) * wszUnit * Skin.dpr) / Skin.dpr
+      : wszMenu ? Math.round(wszContextMenu.implicitHeight + Skin.wpx(12))
+      : fittedContentHeight((Skin.on ? Skin.px(framed ? 15 + cardHead + dockBottom : 32) : 0) + (root.contextMenuVisible ? barContextMenu.implicitHeight : root.miniShortcutHelpVisible
+      ? miniShortcutHelp.implicitHeight : contentColumn.implicitHeight))
 
     Item {
       id: miniKeyCatcher
       anchors.fill: parent
+      readonly property real inset: Skin.on ? Skin.px(popup.framed ? 15 : 16) : 0
+
+      Binding {
+        target: miniKeyCatcher.parent ? miniKeyCatcher.parent.parent : null
+        property: "color"
+        value: "transparent"
+        when: Skin.on
+      }
+      Binding { target: popup; property: "borderSpec"; value: null; when: Skin.on }
+
+      // The skin's own card: frame, body and the dark strip along the bottom.
+      Loader {
+        anchors.fill: parent
+        active: Skin.on && !popup.wszMini && !popup.wszMenu
+        sourceComponent: Item {
+          Frame { anchors.fill: parent; name: popup.framed ? "player" : "menu" }
+          NineSlice {
+            visible: popup.framed
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 6 * Skin.u
+            height: 40 * Skin.u
+            art: Skin.mode + (Skin.has("strip") ? "-strip" : "-bar")
+            slice: Skin.slice("strip", 1)
+            sliceBottom: Skin.slice("strip", 2)
+          }
+        }
+      }
       focus: true
       Keys.priority: Keys.BeforeItem
       onActiveFocusChanged: if (!activeFocus) {
@@ -751,12 +952,195 @@ BarWidget {
         onActivated: root.disableShortcutHints()
       }
 
+      // Crisp Winamp-framed right-click context menu for .wsz skins.
+      Item {
+        id: wszContextMenuFrame
+        anchors.fill: parent
+        visible: popup.wszMenu
+
+        Rectangle {
+          anchors.fill: parent
+          color: Skin.worn.listBg || Skin.worn.panel || "#0a0a10"
+        }
+        NineSlice {
+          anchors.fill: parent
+          settled: false
+          unit: popup.wszUnit
+          art: Skin.wornArt("box")
+          slice: 2
+        }
+
+        component WszMenuItem: Item {
+          id: mi
+          property string glyph: ""
+          property string label: ""
+          property bool danger: false
+          property bool activeItem: true
+          signal triggered()
+          width: parent.width
+          height: visible ? Skin.wpx(28) : 0
+          Rectangle {
+            anchors.fill: parent
+            anchors.leftMargin: Skin.wpx(2)
+            anchors.rightMargin: Skin.wpx(2)
+            color: mi.activeItem && miArea.containsMouse ? (Skin.worn.sel || Skin.worn.hover || "#1d2b64") : "transparent"
+          }
+          Row {
+            anchors.fill: parent
+            anchors.leftMargin: Skin.wpx(10)
+            anchors.rightMargin: Skin.wpx(10)
+            spacing: Skin.wpx(8)
+            Text {
+              width: Skin.wpx(16)
+              anchors.verticalCenter: parent.verticalCenter
+              horizontalAlignment: Text.AlignHCenter
+              text: mi.glyph
+              color: !mi.activeItem ? (Skin.worn.dim || "#666666")
+                : miArea.containsMouse ? (Skin.worn.nowInk || "#ffffff")
+                : mi.danger ? (Skin.worn.bad || Skin.worn.accent || "#ff5555")
+                : (Skin.worn.accent || Skin.worn.ink || "#e0e0e0")
+              font.family: root.popupFont
+              font.pixelSize: Skin.wfont(13)
+              renderType: Text.NativeRendering
+            }
+            Text {
+              width: parent.width - Skin.wpx(24)
+              anchors.verticalCenter: parent.verticalCenter
+              text: mi.label
+              color: !mi.activeItem ? (Skin.worn.dim || "#666666")
+                : miArea.containsMouse ? (Skin.worn.nowInk || "#ffffff")
+                : mi.danger ? (Skin.worn.bad || Skin.worn.ink || "#ff5555")
+                : (Skin.worn.listInk || Skin.worn.ink || "#e0e0e0")
+              font.family: Skin.family || root.popupFont
+              font.pixelSize: Skin.wfont(12)
+              elide: Text.ElideRight
+              renderType: Text.NativeRendering
+            }
+          }
+          MouseArea {
+            id: miArea
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: mi.activeItem
+            cursorShape: Qt.PointingHandCursor
+            onClicked: mi.triggered()
+          }
+        }
+        component WszMenuSep: Rectangle {
+          width: parent.width - Skin.wpx(14)
+          x: Skin.wpx(7)
+          height: 1
+          color: Skin.worn.dim || "#444"
+          opacity: 0.45
+        }
+
+        Column {
+          id: wszContextMenu
+          x: Skin.wpx(4)
+          y: Skin.wpx(6)
+          width: parent.width - Skin.wpx(8)
+          spacing: Skin.wpx(2)
+
+          WszMenuItem {
+            glyph: root.shownPlaying ? "󰏤" : "󰐊"
+            label: root.shownPlaying ? "Pause" : "Play"
+            activeItem: !!(root.spotify && root.spotify.playbackStartable)
+            onTriggered: { root.togglePlayback(); root.close() }
+          }
+          WszMenuItem {
+            glyph: "󰒭"
+            label: "Next track"
+            activeItem: !!(root.spotify && root.spotify.playbackControllable)
+            onTriggered: { if (root.spotify) root.spotify.next(); root.close() }
+          }
+          WszMenuSep {}
+          WszMenuItem {
+            glyph: "󰎈"
+            label: "Open mini player"
+            onTriggered: { root.contextMenuVisible = false; root.popupOpen = true }
+          }
+          WszMenuItem {
+            glyph: "󰏋"
+            label: "Open full player"
+            onTriggered: root.openFullPanel()
+          }
+          WszMenuItem {
+            glyph: Skin.winampMode === "tiled" ? "󰖲" : "󰕮"
+            label: Skin.winampMode === "tiled" ? "Switch to Floating Winamp" : "Switch to Tiled Rack"
+            onTriggered: {
+              Skin.setWinamp({ winampMode: Skin.winampMode === "tiled" ? "floating" : "tiled" })
+              root.openFullPanel()
+            }
+          }
+          WszMenuItem {
+            glyph: "󰺢"
+            label: Skin.winampShowEq ? "Hide Equalizer" : "Show Equalizer"
+            onTriggered: {
+              if (Skin.winampShowEq) { Skin.setWinamp({ winampShowEq: false }); root.close() }
+              else root.openFullPanel({ winamp: "eq" })
+            }
+          }
+          WszMenuItem {
+            glyph: "󰠃"
+            label: Skin.winampShowStage ? "Hide Lyrics & Visualizer" : "Show Lyrics & Visualizer"
+            onTriggered: {
+              if (Skin.winampShowStage) { Skin.setWinamp({ winampShowStage: false }); root.close() }
+              else root.openFullPanel({ winamp: "stage" })
+            }
+          }
+          WszMenuItem {
+            glyph: "󰀥"
+            label: Skin.winampShowArt ? "Hide Now Playing" : "Show Now Playing"
+            onTriggered: {
+              if (Skin.winampShowArt) { Skin.setWinamp({ winampShowArt: false }); root.close() }
+              else root.openFullPanel({ winamp: "art" })
+            }
+          }
+          WszMenuSep {}
+          WszMenuItem {
+            glyph: "󰋺"
+            label: "Import .wsz skin…"
+            activeItem: !Skin.wszImporting && !Skin.wszPicking
+            onTriggered: { root.close(); Skin.pickWsz() }
+          }
+          WszMenuItem {
+            glyph: "󰓛"
+            label: "Stop local playback"
+            danger: true
+            visible: !!(root.spotify && root.spotify.daemon.running)
+            activeItem: !!(root.spotify && !root.spotify.daemon.busy)
+            onTriggered: root.activateMiniAction("stop")
+          }
+        }
+      }
+
       Column {
         id: barContextMenu
-        width: parent.width
-        visible: root.contextMenuVisible
-        spacing: Style.space(6)
+        x: miniKeyCatcher.inset
+        y: miniKeyCatcher.inset
+        width: parent.width - miniKeyCatcher.inset * 2
+        visible: root.contextMenuVisible && !popup.wszMenu
+        spacing: Style.space(4)
         Button {
+          width: parent.width
+          leftAlign: true
+          text: "Open mini player"
+          iconText: "󰎈"
+          foreground: root.foreground
+          onClicked: { root.contextMenuVisible = false; root.popupOpen = true }
+        }
+        Button {
+          width: parent.width
+          leftAlign: true
+          text: "Open full player"
+          iconText: "󰏋"
+          foreground: root.foreground
+          hasCursor: root.miniCursorActive && root.miniCursor === "open"
+          onClicked: root.openFullPanel()
+        }
+        Button {
+          width: parent.width
+          leftAlign: true
           text: "Stop playback on this computer"
           iconText: "󰓛"
           foreground: root.foreground
@@ -765,23 +1149,127 @@ BarWidget {
           hasCursor: root.miniCursorActive && root.miniCursor === "stop"
           onClicked: root.activateMiniAction("stop")
         }
-        Button {
-          text: "Open full player"
-          foreground: root.foreground
-          hasCursor: root.miniCursorActive && root.miniCursor === "open"
-          onClicked: root.openFullPanel()
+      }
+
+      // Pixel-exact 275x116 Winamp 2.x Main Window for .wsz skins.
+      Loader {
+        id: miniWinampDeckLoader
+        anchors.fill: parent
+        active: popup.wszMini
+        sourceComponent: WinampDeck {
+          mini: true
+          unit: popup.wszUnit
+          shaded: Skin.winampShadeMini
+          note: Skin.wszNote || (root.spotify ? root.spotify.lastError || root.spotify.statusMessage : "")
+          kbps: root.spotify ? String(root.spotify.bitrateKbps) : "320"
+          playing: root.shownPlaying
+          hasTrack: !!(root.spotify && (root.spotify.title || root.spotify.lastPlayedItem))
+          elapsedMs: Math.round((root.spotify ? root.spotify.positionSeconds : 0) * 1000)
+          progress: root.spotify && root.spotify.lengthSeconds > 0
+            ? Math.max(0, Math.min(1, root.spotify.positionSeconds / root.spotify.lengthSeconds)) : 0
+          volume: root.spotify ? root.spotify.volume : 0.5
+          shuffleOn: miniToggles.shownShuffle
+          repeatMode: miniToggles.shownRepeatMode
+          marqueeText: {
+            var t = Api.idleMediaText(root.spotify ? root.spotify.title : "",
+              root.spotify ? root.spotify.lastPlayedItem : null, "name", "")
+            var a = Api.idleMediaText(root.spotify ? root.spotify.artist : "",
+              root.spotify ? root.spotify.lastPlayedItem : null, "subtitle", "")
+            var dur = root.spotify && root.spotify.lengthSeconds > 0
+              ? " (" + Api.millisecondsToClock(root.spotify.lengthSeconds * 1000) + ")" : ""
+            if (a && t) return a + " - " + t + dur
+            if (t) return t + dur
+            return "OMARCHY SPOTIFY"
+          }
+          onPrevClicked: if (root.spotify) root.spotify.previous()
+          onPlayClicked: if (!root.shownPlaying) root.togglePlayback()
+          onPauseClicked: root.togglePlayback()
+          onStopClicked: {
+            if (root.shownPlaying) root.togglePlayback()
+            if (root.spotify) root.spotify.seekSeconds(0)
+          }
+          onNextClicked: if (root.spotify) root.spotify.next()
+          onEjectClicked: root.openFullPanel({ winamp: "find" })
+          onPlClicked: root.openFullPanel({ winamp: "pl" })
+          onEqClicked: root.openFullPanel({ winamp: "eq" })
+          onWheelTurned: function(way) { if (root.spotify) root.setVolumeValue(root.spotify.volume + way * 0.05, true) }
+          onShuffleClicked: miniToggles.toggleShuffle()
+          onRepeatClicked: miniToggles.cycleRepeat()
+          onSeekMoved: function(frac) {
+            if (root.spotify && root.spotify.lengthSeconds > 0)
+              root.spotify.seekSeconds(Math.round(frac * root.spotify.lengthSeconds))
+          }
+          onVolumeMoved: function(frac) { root.setVolumeValue(frac, true) }
+          onCloseClicked: root.close()
+          onShadeClicked: Skin.setWinamp({ winampShadeMini: !Skin.winampShadeMini })
         }
+      }
+      Loader {
+        anchors.fill: parent
+        z: 10
+        active: popup.wszMini
+        sourceComponent: WinampDrop { unit: popup.wszUnit }
+      }
+      Loader {
+        anchors.fill: parent
+        z: 20
+        active: popup.wszMini
+        sourceComponent: WinampCursor { scene: miniWinampDeckLoader; watched: miniKeyCatcher }
+      }
+
+      Loader {
+        active: !popup.wszMini && popup.framed && contentColumn.visible && miniKeys.visible && Skin.drawn("bay") && !!Skin.bank
+        readonly property real edge: active ? Skin.px(Skin.bank.pad) : 0
+        x: contentColumn.x + miniKeys.x - edge
+        y: contentColumn.y + miniKeys.y + miniKeys.topPadding - edge
+        width: miniKeys.width + 2 * edge
+        height: miniKeys.height - miniKeys.topPadding - miniKeys.bottomPadding + 2 * edge
+        sourceComponent: Frame { name: "bay" }
+      }
+      // A skin's emblem at the right end of the keys (`frames.player.badge`).
+      Image {
+        visible: !popup.wszMini && popup.framed && contentColumn.visible && miniKeys.visible && Skin.smooth && !!Skin.frame("player").badge
+        source: visible ? Skin.modeArt(Skin.frame("player").badge) : ""
+        smooth: Skin.soft
+        width: implicitWidth * Skin.artUnit
+        height: implicitHeight * Skin.artUnit
+        x: contentColumn.x + contentColumn.width - width
+        y: Math.round((contentColumn.y + miniKeys.y + miniKeys.height / 2 - height / 2) / Skin.u) * Skin.u
+      }
+
+      Loader {
+        anchors.fill: parent
+        active: !popup.wszMini && popup.framed && Skin.crisp && !!Skin.frame("player").titleKeys
+        sourceComponent: TitleKeys {
+          spec: Skin.frame("player").titleKeys
+          onAway: root.close()
+          onSwap: root.openFullPanel()
+        }
+      }
+      // A black screen of its own behind the cover and the names (`frames.player.screen`: its margin).
+      Loader {
+        active: !popup.wszMini && popup.framed && contentColumn.visible && miniNowPlaying.visible && Skin.crisp && !!Skin.frame("player").screen
+        readonly property real edge: active ? Skin.px(Skin.frame("player").screen) : 0
+        x: contentColumn.x + miniNowPlaying.x - edge
+        y: contentColumn.y + miniNowPlaying.y
+        width: miniNowPlaying.width + 2 * edge
+        height: miniNowPlaying.height
+        sourceComponent: Frame { name: "lcd" }
       }
 
       Column {
         id: contentColumn
         anchors.fill: parent
-        visible: !root.miniShortcutHelpVisible && !root.contextMenuVisible
-        spacing: Style.space(10)
+        anchors.leftMargin: miniKeyCatcher.inset
+        anchors.rightMargin: miniKeyCatcher.inset
+        anchors.topMargin: miniKeyCatcher.inset + Skin.px(popup.cardHead)
+        anchors.bottomMargin: popup.framed ? Skin.px(popup.dockBottom) : miniKeyCatcher.inset
+        visible: !popup.wszMini && !root.miniShortcutHelpVisible && !root.contextMenuVisible
+        spacing: popup.framed ? 0 : Style.space(10)
 
       Row {
         width: parent.width
-        visible: root.shortcutHintsActive
+        visible: root.shortcutHintsActive && !popup.framed
 
         Item {
           width: Math.max(0, parent.width - miniHideHintsButton.width)
@@ -809,7 +1297,7 @@ BarWidget {
           width: parent.width
           text: root.spotify ? root.spotify.loginProgress : "Spotify is unavailable"
           color: root.foreground
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.family: root.popupFont
           font.pixelSize: Style.font.body
           font.bold: true
           wrapMode: Text.WordWrap
@@ -819,7 +1307,7 @@ BarWidget {
           width: parent.width
           text: "Connect your Spotify account from here. Playback on this computer can finish in the background."
           color: root.muted
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.family: root.popupFont
           font.pixelSize: Style.font.caption
           wrapMode: Text.WordWrap
         }
@@ -832,8 +1320,8 @@ BarWidget {
           text: root.spotify ? (root.spotify.lastError
             || root.spotify.auth.lastError
             || root.spotify.daemon.lastError) : ""
-          color: Theme.Color.urgent
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          color: Skin.tone("titleBad", Theme.Color.urgent)
+          font.family: root.popupFont
           font.pixelSize: Style.font.caption
           wrapMode: Text.WordWrap
         }
@@ -867,9 +1355,15 @@ BarWidget {
       Item {
         id: miniNowPlaying
         width: parent.width
+        // Keep the mini-player header height fixed across 1-line and multi-line
+        // titles/artists so transport controls never jump vertically on skip.
         implicitHeight: Math.max(miniArtworkSurface.height,
-          miniNowPlayingMetadata.implicitHeight)
+          Style.space(Skin.on ? miniNowPlaying.deckHeight || 60 : 78))
         height: implicitHeight
+        // A taller screen with a strip of painted readings under the names (`frames.player`: room, cover, readout).
+        readonly property int deckHeight: popup.framed && Skin.smooth ? Skin.frame("player").room || 0 : 0
+        readonly property bool readings: popup.framed && Skin.smooth && !!Skin.frame("player").readout
+        clip: true
         readonly property real metadataSpacing: Style.space(12)
         readonly property bool artworkVisible: !root.spotify
           || root.spotify.artworkEnabled
@@ -878,7 +1372,7 @@ BarWidget {
 
         Item {
           id: miniArtworkSurface
-          width: miniNowPlaying.artworkVisible ? Style.space(78) : 0
+          width: miniNowPlaying.artworkVisible ? Style.space(Skin.discs ? 74 : Skin.on ? popup.framed && Skin.smooth && Skin.frame("player").cover || 60 : 78) : 0
           height: width
           visible: miniNowPlaying.artworkVisible
           anchors.left: parent.left
@@ -886,8 +1380,10 @@ BarWidget {
 
           BorderSurface {
             id: rectangleArtworkSurface
+            skin: "art"
+            skinCard: false
             anchors.fill: parent
-            visible: !root.vinylRecordEnabled
+            visible: !root.vinylRecordEnabled && !Skin.discs
             radius: Style.cornerRadius
             color: Style.normalFillFor(root.foreground, Theme.Color.accent)
             borderSpec: Border.controlSpec("normal", root.foreground, Theme.Color.accent)
@@ -895,7 +1391,7 @@ BarWidget {
             RetryImage {
               id: popupArtwork
               anchors.fill: parent
-              anchors.margins: Style.space(3)
+              anchors.margins: Skin.on ? 0 : Style.space(3)
               requestedSource: !root.vinylRecordEnabled && root.popupOpen && root.spotify && root.spotify.artworkEnabled
                 ? Api.idleMediaText(root.spotify.artUrl, root.spotify.lastPlayedItem, "imageUrl", "") : ""
               sourceSize.width: 156
@@ -911,15 +1407,41 @@ BarWidget {
               visible: popupArtwork.status !== Image.Ready
               text: ""
               color: root.foreground
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.family: root.popupFont
               font.pixelSize: Style.font.displayLarge
+            }
+          }
+
+          // A skin with discs shows its own, whether the vinyl setting is on or off.
+          Loader {
+            objectName: "mini-disc"
+            anchors.fill: parent
+            active: Skin.discs
+            sourceComponent: Item {
+              RetryImage {
+                id: discPicture
+                requestedSource: root.popupOpen && root.spotify && root.spotify.artworkEnabled
+                  ? Api.idleMediaText(root.spotify.artUrl, root.spotify.lastPlayedItem, "imageUrl", "") : ""
+                sourceSize.width: 192
+                sourceSize.height: 192
+                asynchronous: true
+                cache: true
+                visible: false
+              }
+              DiscArt {
+                anchors.fill: parent
+                picture: discPicture
+                spins: root.popupOpen
+                playing: !!root.spotify && root.spotify.playing
+                keepPrevious: true
+              }
             }
           }
 
           Rectangle {
             id: recordArtworkSurface
             anchors.fill: parent
-            visible: root.vinylRecordEnabled
+            visible: root.vinylRecordEnabled && !Skin.discs
             radius: width / 2
             color: Style.normalFillFor(root.foreground, Theme.Color.accent)
             border.width: 1
@@ -949,7 +1471,7 @@ BarWidget {
                 to: 360
                 duration: 7000
                 loops: Animation.Infinite
-                running: root.vinylRecordEnabled && root.popupOpen
+                running: root.vinylRecordEnabled && !Skin.discs && root.popupOpen
                   && root.spotify && root.spotify.artworkEnabled && root.spotify.playing
               }
 
@@ -993,10 +1515,20 @@ BarWidget {
               visible: popupRecordArtwork.status !== Image.Ready
               text: ""
               color: root.foreground
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.family: root.popupFont
               font.pixelSize: Style.font.displayLarge
             }
           }
+        }
+
+        Image {
+          visible: miniNowPlaying.readings
+          source: visible ? Skin.modeArt(Skin.frame("player").readout) : ""
+          smooth: Skin.soft
+          width: implicitWidth * Skin.artUnit
+          height: implicitHeight * Skin.artUnit
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
         }
 
         Column {
@@ -1006,13 +1538,16 @@ BarWidget {
             ? miniNowPlaying.metadataSpacing : 0
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(4)
+          anchors.verticalCenterOffset: miniNowPlaying.readings ? -Skin.px(8) : 0
+          spacing: Style.space(miniNowPlaying.readings ? 2 : 4)
 
           Row {
             width: parent.width
+            height: Skin.on ? Skin.px(16) : implicitHeight
             spacing: Style.space(3)
 
             Text {
+              id: miniTitle
               width: Math.max(20, parent.width
                 - (barCurrentTrackLikeButton.visible
                   ? barCurrentTrackLikeButton.width + parent.spacing : 0))
@@ -1022,7 +1557,7 @@ BarWidget {
                 "Nothing playing")
               color: root.spotify && root.spotify.title
                 ? root.foreground : root.muted
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.family: root.popupFont
               font.pixelSize: Style.font.subtitle
               font.bold: true
               elide: Text.ElideRight
@@ -1030,6 +1565,8 @@ BarWidget {
 
             Button {
               id: barCurrentTrackLikeButton
+              skinKind: "heart"
+              skinLit: root.spotify && root.spotify.currentTrackSaved
               objectName: "bar-current-track-like"
               visible: root.spotify && !!root.spotify.currentTrackItem
               anchors.verticalCenter: parent.verticalCenter
@@ -1048,8 +1585,7 @@ BarWidget {
                   ? "Updating liked status…"
                   : (root.spotify && root.spotify.currentTrackSaved
                     ? "Remove like" : "Like this song"))
-              onClicked: if (root.spotify)
-                root.spotify.toggleCurrentTrackSaved()
+              onClicked: root.likeCurrentTrack()
               onHovered: function(on) {
                 if (on) root.setMiniCursor("like")
               }
@@ -1061,7 +1597,7 @@ BarWidget {
             z: 2
             clip: false
             width: parent.width
-            height: miniArtistLinks.implicitHeight + Style.space(4)
+            height: miniArtistLinks.implicitHeight + (Skin.on ? 0 : Style.space(4))
             visible: miniArtistLinks.fallbackText !== ""
               || miniArtistLinks.artists.length > 0
             enabled: root.spotify && root.spotify.currentArtistContextAvailable
@@ -1071,7 +1607,7 @@ BarWidget {
             ArtistLinks {
               id: miniArtistLinks
               anchors.fill: parent
-              anchors.leftMargin: Style.space(3)
+              anchors.leftMargin: Skin.on ? 0 : Style.space(3)
               anchors.rightMargin: Style.space(3) + miniArtistHint.reservedRight
               artists: root.spotify ? root.spotify.currentArtists : []
               fallbackText: Api.idleMediaText(
@@ -1081,10 +1617,11 @@ BarWidget {
                 && root.spotify && root.spotify.currentArtistContextAvailable
               color: root.spotify && root.spotify.artist !== ""
                 && root.spotify.currentArtistContextAvailable
-                ? Theme.Color.accent : root.muted
+                ? (Skin.on ? root.foreground : Theme.Color.accent) : root.muted
               accent: Theme.Color.accent
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.family: root.popupFont
               font.pixelSize: Style.font.bodySmall
+              renderType: miniTitle.renderType
               onArtistRequested: function(item) { root.openArtist(item) }
               onFallbackRequested: root.openCurrentArtist()
             }
@@ -1094,7 +1631,7 @@ BarWidget {
               onHoveredChanged: if (hovered) root.setMiniCursor("artist")
             }
             PanelToolTip {
-              visible: miniArtistHover.hovered
+              visible: false
               text: "Open artist · Ctrl+Shift+A"
             }
             KeyHint {
@@ -1117,7 +1654,7 @@ BarWidget {
             ArtistLinks {
               id: miniAlbumLinks
               anchors.fill: parent
-              anchors.leftMargin: Style.space(3)
+              anchors.leftMargin: Skin.on ? 0 : Style.space(3)
               anchors.rightMargin: Style.space(3) + miniAlbumHint.reservedRight
               artists: []
               fallbackText: Api.idleMediaText(
@@ -1126,10 +1663,11 @@ BarWidget {
               fallbackClickable: root.spotify
                 && root.spotify.currentAlbumContextAvailable
               color: root.spotify && root.spotify.currentAlbumContextAvailable
-                ? Theme.Color.accent : root.muted
+                ? (Skin.on ? root.foreground : Theme.Color.accent) : root.muted
               accent: Theme.Color.accent
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.family: root.popupFont
               font.pixelSize: Style.font.caption
+              renderType: miniTitle.renderType
               onFallbackRequested: root.openCurrentAlbum()
             }
 
@@ -1138,7 +1676,7 @@ BarWidget {
               onHoveredChanged: if (hovered) root.setMiniCursor("album")
             }
             PanelToolTip {
-              visible: miniAlbumHover.hovered
+              visible: false
               text: "Open album · Ctrl+Shift+B"
             }
             KeyHint {
@@ -1149,9 +1687,30 @@ BarWidget {
         }
       }
 
+      // A pixel skin's readings stand on the metal under the screen (`frames.player.strip`:
+      // { art, more, badge, high, lead }, in picture pixels; lead in units).
+      Item {
+        id: miniStrip
+        readonly property var spec: popup.framed && Skin.crisp ? Skin.frame("player").strip || null : null
+        visible: !!spec && miniNowPlaying.visible
+        width: parent.width
+        height: visible ? spec.high * Skin.artUnit + Skin.px(spec.lead) : 0
+        Repeater {
+          model: miniStrip.visible ? [miniStrip.spec.art, miniStrip.spec.more, miniStrip.spec.badge] : []
+          PixelArt {
+            required property string modelData
+            required property int index
+            source: Skin.modeArt(modelData)
+            x: index === 0 ? 0 : index === 2 ? miniStrip.width - width : miniStrip.spec.at * Skin.artUnit
+            y: Skin.px(miniStrip.spec.lead) + Math.round((miniStrip.height - Skin.px(miniStrip.spec.lead) - height) / 2 / Skin.artUnit) * Skin.artUnit
+          }
+        }
+      }
+
       Column {
         width: parent.width
-        spacing: Style.space(3)
+        topPadding: Skin.on ? Skin.px(8) : 0
+        spacing: Skin.on ? 0 : Style.space(3)
         visible: !root.lyricsInstallPromptVisible
           && (!root.spotify || root.spotify.accountConnected)
           && root.spotify && root.spotify.lengthSeconds > 0
@@ -1159,15 +1718,15 @@ BarWidget {
         CursorSurface {
           id: miniSeekCursor
           width: parent.width
-          height: miniSeekSlider.implicitHeight + Style.space(2)
+          height: Skin.on ? Skin.px(16) : miniSeekSlider.implicitHeight + Style.space(2)
           hasCursor: root.miniCursorActive && root.miniCursor === "seek"
           foreground: root.foreground
 
           PlaybackSlider {
             id: miniSeekSlider
             anchors.fill: parent
-            anchors.leftMargin: Style.space(3)
-            anchors.rightMargin: Style.space(3)
+            anchors.leftMargin: Skin.on ? 0 : Style.space(3)
+            anchors.rightMargin: Skin.on ? 0 : Style.space(3)
             bar: root.bar
             minimum: 0
             maximum: Math.max(1, root.spotify ? root.spotify.lengthSeconds : 1)
@@ -1194,12 +1753,13 @@ BarWidget {
 
         Row {
           width: parent.width
+          height: Skin.on ? Skin.px(11) : implicitHeight
 
           Text {
             id: positionTime
             text: Api.millisecondsToClock((root.spotify ? root.spotify.positionSeconds : 0) * 1000)
-            color: root.muted
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            color: Skin.tone("titleDim", root.muted)
+            font.family: root.popupFont
             font.pixelSize: Style.font.caption
           }
 
@@ -1208,21 +1768,32 @@ BarWidget {
           Text {
             id: endTime
             text: Api.millisecondsToClock((root.spotify ? root.spotify.lengthSeconds : 0) * 1000)
-            color: root.muted
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            color: Skin.tone("titleDim", root.muted)
+            font.family: root.popupFont
             font.pixelSize: Style.font.caption
           }
         }
       }
 
       Row {
+        id: miniKeys
         anchors.horizontalCenter: parent.horizontalCenter
-        spacing: Style.space(5)
+        topPadding: Skin.bank ? Skin.px(Skin.bank.pad + 3) : Skin.on ? Skin.px(6) : 0
+        bottomPadding: Skin.bank ? Skin.px(Skin.bank.pad + 3) : Skin.on ? Skin.px(4) : 0
+        spacing: Skin.bank ? Skin.px(Skin.bank.gap) : Style.space(Skin.on ? 9 : 5)
         visible: !root.lyricsInstallPromptVisible
           && (!root.spotify || root.spotify.accountConnected)
 
+        // Mirror the Lyrics button on the right so Play sits dead-center.
+        Item {
+          visible: !Skin.bank
+          width: miniLyricsButton.width
+          height: 1
+        }
+
         TransportButton {
           glyphText: "󰒟"
+          anchors.verticalCenter: parent.verticalCenter
           foreground: root.foreground
           selected: root.spotify && root.spotify.shuffle
           hasCursor: root.miniCursorActive && root.miniCursor === "shuffle"
@@ -1233,8 +1804,11 @@ BarWidget {
           KeyHint { sequences: ["Ctrl+S"] }
         }
 
+        Item { visible: !!Skin.bank; width: Skin.bank ? Skin.px(Skin.bank.part) : 0; height: 1 }
         TransportButton {
           glyphText: "󰒮"
+          skinKind: "cap"
+          anchors.verticalCenter: parent.verticalCenter
           foreground: root.foreground
           hasCursor: root.miniCursorActive && root.miniCursor === "previous"
           tooltipText: "Previous · Ctrl+Left"
@@ -1245,22 +1819,26 @@ BarWidget {
         }
 
         TransportButton {
-          glyphText: root.spotify && root.spotify.playing ? "󰏤" : "󰐊"
+          id: miniPlayButton
+          skinKind: "go"
+          glyphText: root.shownPlaying ? "󰏤" : "󰐊"
           glyphSize: Style.font.iconLarge
           foreground: root.foreground
-          selected: root.spotify && root.spotify.playing
+          selected: root.shownPlaying
           hasCursor: root.miniCursorActive && root.miniCursor === "play"
           tooltipText: (root.spotify && root.spotify.playing ? "Pause"
             : (root.spotify && root.spotify.canResumeLastPlayed
               ? "Resume last played" : "Play")) + " · Space"
           enabled: root.spotify && root.spotify.playbackStartable
-          onClicked: if (root.spotify) root.spotify.togglePlayback()
+          onClicked: root.togglePlayback()
           onHovered: function(on) { if (on) root.setMiniCursor("play") }
           KeyHint { sequences: ["Space"] }
         }
 
         TransportButton {
           glyphText: "󰒭"
+          skinKind: "cap"
+          anchors.verticalCenter: parent.verticalCenter
           foreground: root.foreground
           hasCursor: root.miniCursorActive && root.miniCursor === "next"
           tooltipText: "Next · Ctrl+Right"
@@ -1270,7 +1848,9 @@ BarWidget {
           KeyHint { sequences: ["Ctrl+Right"] }
         }
 
+        Item { visible: !!Skin.bank; width: Skin.bank ? Skin.px(Skin.bank.part) : 0; height: 1 }
         TransportButton {
+          anchors.verticalCenter: parent.verticalCenter
           glyphText: root.spotify && root.spotify.repeatMode === "track" ? "󰑘" : "󰑖"
           foreground: root.foreground
           selected: root.spotify && root.spotify.repeatMode !== "off"
@@ -1284,7 +1864,9 @@ BarWidget {
         }
 
         TransportButton {
+          id: miniLyricsButton
           glyphText: "󰎈"
+          anchors.verticalCenter: parent.verticalCenter
           foreground: root.foreground
           hasCursor: root.miniCursorActive && root.miniCursor === "lyrics"
           tooltipText: "Open lyrics in Omasing · Ctrl+Shift+L"
@@ -1298,7 +1880,7 @@ BarWidget {
       CursorSurface {
         id: miniVolumeCursor
         width: parent.width
-        height: miniVolumeRow.implicitHeight + Style.space(2)
+        height: Skin.on ? Skin.px(32) : miniVolumeRow.implicitHeight + Style.space(2)
         visible: !root.lyricsInstallPromptVisible
           && (!root.spotify || root.spotify.accountConnected)
           && root.spotify && root.spotify.hasPlayer
@@ -1308,21 +1890,28 @@ BarWidget {
         Row {
           id: miniVolumeRow
           anchors.fill: parent
-          anchors.leftMargin: Style.space(3)
-          anchors.rightMargin: Style.space(3)
-          spacing: Style.space(8)
+          anchors.leftMargin: Skin.on ? 0 : Style.space(3)
+          anchors.rightMargin: Skin.on ? 0 : Style.space(3)
+          spacing: Style.space(Skin.on ? 34 : 8)
 
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: root.spotify && root.spotify.volume <= 0.001 ? "󰝟" : "󰕾"
             color: root.spotify && root.spotify.volume <= 0.001
-              ? root.muted : root.foreground
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              ? Skin.tone("titleDim", root.muted) : Skin.tone("titleInk", root.foreground)
+            font.family: root.popupFont
             font.pixelSize: Style.font.icon
           }
 
           PlaybackSlider {
-            width: parent.width - Style.space(34)
+            id: miniVolumeSlider
+            level: true
+            property real seen: 0
+            onShownProgressChanged: {
+              if (dragging || awaitingFeedback) miniMoves.tide(seen)
+              seen = shownProgress
+            }
+            width: parent.width - Style.space(Skin.on ? 51 : 34)
             anchors.verticalCenter: parent.verticalCenter
             bar: root.bar
             minimum: 0
@@ -1349,18 +1938,27 @@ BarWidget {
         }
       }
 
-      PanelSeparator {
-        foreground: root.foreground
-        visible: !root.lyricsInstallPromptVisible
+      Item {
+        width: 1
+        height: Skin.px(Math.max(0, 14 - popup.dockBottom))
+        visible: popup.framed && !root.lyricsInstallPromptVisible
       }
 
-      Row {
+      PanelSeparator {
+        foreground: root.foreground
+        visible: !popup.framed && !root.lyricsInstallPromptVisible
+      }
+
+      Item {
         width: parent.width
-        spacing: Style.space(6)
+        height: popup.framed ? Skin.px(40) : Math.max(openButton.implicitHeight, miniStatusText.implicitHeight)
         visible: !root.lyricsInstallPromptVisible
 
         Text {
-          width: parent.width - openButton.width - Style.space(6)
+          id: miniStatusText
+          anchors.left: parent.left
+          anchors.right: openButton.left
+          anchors.rightMargin: Style.space(8)
           anchors.verticalCenter: parent.verticalCenter
           text: !root.spotify ? "Spotify is unavailable"
             : (root.spotify.lastError !== "" ? root.spotify.lastError
@@ -1374,15 +1972,19 @@ BarWidget {
                 + root.spotify.playbackDeviceName
               : (root.spotify.daemon.running ? "Playing on this computer"
                 : "Ready when you press play"))))))
-          color: root.muted
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          color: popup.framed ? Skin.p.barInk : root.muted
+          skinShadow: popup.framed ? Skin.p.barShadow : ""
+          font.family: root.popupFont
           font.pixelSize: Style.font.caption
           elide: Text.ElideRight
         }
 
         Button {
           id: openButton
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
           text: "Open"
+          skinKind: "key"
           iconText: "󰏋"
           foreground: root.foreground
           hasCursor: root.miniCursorActive && root.miniCursor === "open"
@@ -1411,6 +2013,7 @@ BarWidget {
       Column {
         id: miniShortcutHelp
         anchors.fill: parent
+        anchors.margins: miniKeyCatcher.inset
         visible: root.miniShortcutHelpVisible
         spacing: Style.space(7)
 
@@ -1423,7 +2026,7 @@ BarWidget {
             anchors.verticalCenter: parent.verticalCenter
             text: "Keyboard shortcuts"
             color: root.foreground
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.family: root.popupFont
             font.pixelSize: Style.font.subtitle
             font.bold: true
           }
@@ -1458,7 +2061,7 @@ BarWidget {
               width: Style.space(128)
               text: modelData.keys
               color: root.foreground
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.family: root.popupFont
               font.pixelSize: Style.font.caption
               font.bold: true
             }
@@ -1467,12 +2070,20 @@ BarWidget {
               width: parent.width - Style.space(128) - parent.spacing
               text: modelData.action
               color: root.muted
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.family: root.popupFont
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
             }
           }
         }
+      }
+
+      MoveLayer {
+        id: miniMoves
+        anchors.fill: parent
+        mini: true
+        shown: root.popupOpen && popup.framed
+        place: function(name) { return name === "volume" ? miniVolumeSlider : null }
       }
     }
   }

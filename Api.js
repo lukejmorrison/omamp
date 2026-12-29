@@ -387,7 +387,7 @@ function remotePlaybackPollShouldRun(loggedIn, loading, uiVisible, useRemote,
 }
 
 function remotePlaybackPollInterval(uiVisible, useRemote, hasLocal) {
-  return 15000
+  return uiVisible === true ? 4000 : 15000
 }
 
 function normalizedShortcutPlayer(value) {
@@ -786,6 +786,41 @@ function displayedRemotePosition(playback, pending, now) {
       pending.playing, now)
   return playbackPositionAt(state.progressSeconds, state.receivedAt,
     state.playing, now)
+}
+
+function trackIdentityKey(item) {
+  if (!item || typeof item !== "object") return ""
+  var uri = String(item.uri || "").trim()
+  if (uri) return uri
+  return String(item.id || "").trim()
+}
+
+// Spotify's /me/player lags behind POST /me/player/next by ~350-700 ms.
+// While an optimistic skip from the queue is pending, ignore stale polls that
+// still echo any pre-skip track (including earlier tracks in a rapid multi-skip
+// burst) so the player never snaps backward; accept any new track (even if
+// shuffle picked something different) or stop holding at expiry.
+function pendingRemoteSkipShouldHold(playback, pending, now) {
+  if (!pending || typeof pending !== "object") return false
+  if (Number(now) >= Number(pending.expiresAt || 0)) return false
+  var incomingKey = trackIdentityKey(playback && playback.item)
+  var expectedKey = String(pending.expectedTrackKey || "")
+  var staleKeys = Array.isArray(pending.previousTrackKeys)
+    ? pending.previousTrackKeys
+    : (pending.previousTrackKey ? [String(pending.previousTrackKey)] : [])
+  if (!incomingKey) return staleKeys.length === 0
+  if (expectedKey && incomingKey === expectedKey) return false
+  return staleKeys.indexOf(incomingKey) >= 0
+}
+
+// Stepped follow-up intervals after a remote skip/previous action so track
+// changes settle as soon as Spotify's /me/player catches up (~300-800 ms)
+// instead of waiting for a fixed 2000 ms timer.
+function skipFollowUpDelay(step) {
+  var delays = [300, 500, 800, 1400]
+  var idx = Number(step)
+  if (!(idx >= 0) || idx >= delays.length) return 0
+  return delays[idx]
 }
 
 // Volume has no timestamp in Spotify's response. An exact percentage is
@@ -1931,6 +1966,27 @@ function normalizePage(page, mapper) {
 // Playlist rows are loaded explicitly a page at a time. Keep every requested
 // page, including duplicate tracks, and let Spotify's continuation URL decide
 // when the collection is complete instead of applying the shared UI cache cap.
+// The list as it is once Spotify has taken the row at [position] out: the rows
+// after it move up, and all carry the new snapshot, which the next edit names.
+function playlistItemsWithout(items, uri, position, snapshot) {
+  var rows = arrayValues(items)
+  var revision = String(snapshot || "")
+  var gone = rows.some(function(row, index) {
+    return row && row.uri === uri && playlistPositionAt(rows, index) === position
+  })
+  if (!gone || !revision) return rows
+  var left = []
+  for (var i = 0; i < rows.length; i++) {
+    var at = playlistPositionAt(rows, i)
+    if (at === position) continue
+    var row = shallowCopy(rows[i])
+    row.playlistPosition = at > position ? at - 1 : at
+    row.playlistSnapshot = revision
+    left.push(row)
+  }
+  return left
+}
+
 function playlistPageState(existing, incoming, append, next) {
   var current = arrayValues(existing)
   var page = arrayValues(incoming)
@@ -2114,7 +2170,7 @@ var PLAYBACK_URI_LIMIT = 100
 
 function playbackUsesVisibleOrder(contextUri, filterText, sortKey) {
   var context = String(contextUri || "")
-  if (!/^spotify:(album|playlist):/.test(context)) return false
+  if (!/^spotify:(album|playlist):|^spotify:user:[^:]+:collection$/.test(context)) return false
   return String(filterText || "").trim() !== ""
     || String(sortKey || "default") !== "default"
 }
@@ -2143,7 +2199,7 @@ function playbackContextOffsetPosition(item, sourceItems, contextUri) {
     }
   }
 
-  if (/^spotify:playlist:/.test(context)) {
+  if (/^spotify:playlist:|^spotify:user:[^:]+:collection$/.test(context)) {
     var rawPosition = item ? item.playlistPosition : undefined
     var playlistPosition = Number(rawPosition)
     if (rawPosition !== null && rawPosition !== undefined
@@ -2189,7 +2245,7 @@ function playbackBody(item, sourceItems, contextUri) {
 
   var itemUri = String(item.uri)
   var sourceContext = String(contextUri || "")
-  if (/^spotify:(album|playlist):/.test(sourceContext)) {
+  if (/^spotify:(album|playlist):|^spotify:user:[^:]+:collection$/.test(sourceContext)) {
     // Some librespot-based receivers accept the context but ignore a URI
     // offset and restart its first track. Prefer Spotify's numeric offset.
     var contextPosition = playbackContextOffsetPosition(item, sourceItems,
@@ -2273,6 +2329,11 @@ function uniqueRadioTracks(seed, extras) {
     radio.push(track)
   }
   return radio
+}
+
+// How many of the footer's optional control groups fit in `room`.
+function footerFit(room, all, withoutLyrics) {
+  return room >= all ? 2 : room >= withoutLyrics ? 1 : 0
 }
 
 function mergeUnique(existing, incoming) {

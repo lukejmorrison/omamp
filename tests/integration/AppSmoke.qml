@@ -62,6 +62,16 @@ ShellRoot {
         if (spotifyService.sonosPlayMode(state.repeatMode, state.shuffle) !== modes[i])
           throw new Error("Sonos mode did not round trip: " + modes[i])
       }
+      // The device list and the active device merge while one is playing.
+      spotifyService.apiDevices = [{id: "kitchen123", name: "Kitchen", type: "Speaker",
+        active: true, volumePercent: 35, supportsVolume: true}]
+      spotifyService.remotePlayback = {device: {id: "kitchen123", name: "Kitchen",
+        type: "Speaker", active: true, volumePercent: null, supportsVolume: true}}
+      spotifyService.mergeConnectDevices()
+      if (spotifyService.devices.length !== 1 || !spotifyService.devices[0].active
+          || spotifyService.devices[0].volumePercent !== 35)
+        throw new Error("Playing device did not merge: " + JSON.stringify(spotifyService.devices))
+      spotifyService.apiDevices = []
       var device = {id: "speaker123"}
       spotifyService.rememberRemoteVolume(device, 70, 200)
       spotifyService.rememberRemoteVolume(device, 10, 100)

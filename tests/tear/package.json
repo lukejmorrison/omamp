@@ -1,0 +1,13 @@
+{
+  "name": "omarchy-spotify-tear-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:pbt": "bun test",
+    "test:mbt": "tear test history.tear.ts --runs 200",
+    "test:all": "bun test && tear test --runs 200"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "^0.3.1"
+  }
+}

@@ -313,6 +313,9 @@ Item {
   property string playlistItemsError: ""
   property int playlistItemsStatus: 0
   property int playlistItemsSerial: 0
+  // A reload of the open playlist collects its pages here while the old rows stay
+  // on screen: {items, next}. Null when there is none.
+  property var playlistRefill: null
   property int playlistRestoreTargetCount: 0
   property var selectedPlaylist: null
   property string currentUserId: ""
@@ -387,6 +390,8 @@ Item {
   property bool detailLoading: false
   property string detailMessage: ""
   property int detailSerial: 0
+  // As playlistRefill, for a playlist opened as a detail page.
+  property var detailRefill: null
   property int detailRestoreTargetCount: 0
   property var artistAlbums: []
   property string artistAlbumsNext: ""
@@ -1767,6 +1772,7 @@ Item {
     playlistRestoreTargetCount = Api.normalizedPlaylistRestoreCount(
       restoredItemCount)
     selectedPlaylist = playlist
+    playlistRefill = null
     playlistItems = []
     playlistItemsNext = ""
     playlistItemsError = ""
@@ -1776,7 +1782,7 @@ Item {
 
   function loadPlaylistItems(append) {
     if (!selectedPlaylist || !selectedPlaylist.id || playlistItemsLoading) return
-    var path = append ? playlistItemsNext
+    var path = append ? (playlistRefill ? playlistRefill.next : playlistItemsNext)
       : "/playlists/" + encodeURIComponent(String(selectedPlaylist.id)) + "/items"
     if (!path) return
     var playlistId = String(selectedPlaylist.id)
@@ -1789,7 +1795,10 @@ Item {
         if (requestSerial !== root.playlistItemsSerial) return
         if (!root.selectedPlaylist || String(root.selectedPlaylist.id) !== playlistId) return
         root.playlistItemsLoading = false
+        var refill = root.playlistRefill
+        var known = refill ? refill.items : root.playlistItems
         if (error) {
+          root.playlistRefill = null
           root.playlistRestoreTargetCount = 0
           var hidden = Api.playlistItemsHiddenByApi(status,
             root.playlistOwned(root.selectedPlaylist),
@@ -1802,9 +1811,8 @@ Item {
           if (!hidden || append) root.fail(error)
           return
         }
-        var fallbackPosition = append && root.playlistItems.length
-          ? Api.playlistPositionAt(root.playlistItems,
-            root.playlistItems.length - 1) + 1 : 0
+        var fallbackPosition = append && known.length
+          ? Api.playlistPositionAt(known, known.length - 1) + 1 : 0
         var responseOffset = Number(payload && payload.offset)
         var nextPlaylistPosition = isFinite(responseOffset)
           ? Math.max(0, Math.floor(responseOffset)) : fallbackPosition
@@ -1816,8 +1824,15 @@ Item {
         // match the positions accepted by Spotify's reorder endpoint.
         root.playlistItemsError = ""
         root.playlistItemsStatus = status
-        var playlistPage = Api.playlistPageState(root.playlistItems, page.items,
+        var playlistPage = Api.playlistPageState(known, page.items,
           append, page.next)
+        if (refill && Api.playlistRestoreShouldContinue(playlistPage.items.length,
+            root.playlistRestoreTargetCount, playlistPage.next)) {
+          root.playlistRefill = playlistPage
+          root.loadPlaylistItems(true)
+          return
+        }
+        root.playlistRefill = null
         root.playlistItems = playlistPage.items
         root.playlistItemsNext = playlistPage.next
         if (Api.playlistRestoreShouldContinue(root.playlistItems.length,
@@ -1876,7 +1891,8 @@ Item {
         root.succeed("Added to " + String(playlist.name || "playlist"))
         if (root.selectedPlaylist && root.selectedPlaylist.id === playlist.id)
           root.loadPlaylistItems(false)
-        if (root.detailItem && root.detailItem.id === playlist.id) root.openDetail(root.detailItem)
+        if (root.detailItem && root.detailItem.id === playlist.id)
+          root.openDetail(root.detailItem, "", root.detailRememberedItemCount, true)
       })
   }
 
@@ -2009,14 +2025,35 @@ Item {
       playlistItemsSerial++
       playlistItemsLoading = false
       playlistRestoreTargetCount = restoredItemCount
-      playlistItems = []
-      playlistItemsNext = ""
+      // The rows stay until the new ones are here: an empty list in between showed
+      // as a blink after every edit.
+      playlistRefill = playlistItems.length ? ({ items: [], next: "" }) : null
+      if (!playlistRefill) playlistItemsNext = ""
       playlistItemsError = ""
       playlistItemsStatus = 0
       loadPlaylistItems(false)
     }
     if (detailItem && detailItem.type === "playlist" && detailItem.id === playlist.id)
-      openDetail(detailItem, "", restoredDetailItemCount)
+      openDetail(detailItem, "", restoredDetailItemCount, true)
+  }
+
+  // An edit makes a reload already on its way old news: it must not put back the
+  // rows from before the edit. True when there was one, so a refused edit can ask again.
+  function dropPlaylistRefill(playlist) {
+    var dropped = false
+    if (playlistRefill && selectedPlaylist && selectedPlaylist.id === playlist.id) {
+      playlistItemsSerial++
+      playlistItemsLoading = false
+      playlistRefill = null
+      dropped = true
+    }
+    if (detailRefill && detailItem && detailItem.id === playlist.id) {
+      detailSerial++
+      detailLoading = false
+      detailRefill = null
+      dropped = true
+    }
+    return dropped
   }
 
   function removePlaylistItem(item, playlist) {
@@ -2030,16 +2067,23 @@ Item {
       return
     }
     playlistActionBusy = true
+    var reloading = dropPlaylistRefill(target)
     var body = { items: [{ uri: item.uri, positions: [position] }], snapshot_id: revision }
     spotifyApi.request("DELETE", "/playlists/" + encodeURIComponent(String(target.id)) + "/items",
       null, body, function(status, payload, error) {
         root.playlistActionBusy = false
         if (error) {
-          if (status === 409) root.reloadPlaylist(target)
+          if (status === 409 || reloading) root.reloadPlaylist(target)
           root.fail(error)
           return
         }
         root.updatePlaylistSnapshot(target.id, payload && payload.snapshot_id)
+        if (root.selectedPlaylist && root.selectedPlaylist.id === target.id)
+          root.playlistItems = Api.playlistItemsWithout(root.playlistItems, item.uri,
+            position, payload && payload.snapshot_id)
+        if (root.detailItem && root.detailItem.type === "playlist" && root.detailItem.id === target.id)
+          root.detailItems = Api.playlistItemsWithout(root.detailItems, item.uri,
+            position, payload && payload.snapshot_id)
         root.succeed("Removed from playlist")
         root.reloadPlaylist(target)
       })
@@ -2071,6 +2115,7 @@ Item {
       ? Api.playlistPositionAt(orderingItems, sourceIndex) : sourceIndex
     var destinationPosition = orderingItems.length
       ? Api.playlistPositionAt(orderingItems, destinationIndex) : destinationIndex
+    var reloading = dropPlaylistRefill(target)
     var previousPlaylistItems = playlistItems
     var previousDetailItems = detailItems
     if (selectedMatches)
@@ -2091,7 +2136,7 @@ Item {
           if (detailMatches && root.detailItem && root.detailItem.type === "playlist"
               && String(root.detailItem.id || "") === playlistId)
             root.detailItems = previousDetailItems
-          if (status === 409) root.reloadPlaylist(target)
+          if (status === 409 || reloading) root.reloadPlaylist(target)
           root.fail(error)
           return
         }
@@ -2135,7 +2180,9 @@ Item {
     })
   }
 
-  function openDetail(item, requestedArtistQuery, restoredItemCount) {
+  // [reload]: the open playlist is read again after an edit. Its rows stay until the new ones are here, and the page
+  // he has moved on to meanwhile stays too.
+  function openDetail(item, requestedArtistQuery, restoredItemCount, reload) {
     if (!item || !item.id || item.kind !== "context") return
     var type = String(item.type || "")
     if (["artist", "album", "playlist", "show", "audiobook"].indexOf(type) < 0) return
@@ -2143,8 +2190,12 @@ Item {
     detailRestoreTargetCount = type === "playlist"
       ? Api.normalizedPlaylistRestoreCount(restoredItemCount) : 0
     detailItem = item
-    detailItems = []
-    detailNext = ""
+    detailRefill = reload && type === "playlist" && detailItems.length
+      ? ({ items: [], next: "" }) : null
+    if (!detailRefill) {
+      detailItems = []
+      detailNext = ""
+    }
     detailMessage = ""
     artistCatalogSerial++
     var initialArtistQuery = type === "artist" ? String(requestedArtistQuery || "") : ""
@@ -2161,7 +2212,7 @@ Item {
     artistThisIsPlaylist = null
     artistThisIsLoading = false
     detailLoading = true
-    activeView = "detail"
+    if (!reload) activeView = "detail"
     checkSavedItems([item])
 
     var metadataPath = "/" + (type === "show" ? "shows" : type === "audiobook"
@@ -2169,6 +2220,7 @@ Item {
     spotifyApi.request("GET", metadataPath, null, null, function(status, payload, error) {
       if (serial !== root.detailSerial) return
       if (error) {
+        root.detailRefill = null
         root.detailRestoreTargetCount = 0
         root.detailLoading = false
         root.fail(error)
@@ -2186,15 +2238,18 @@ Item {
         var summary = payload && (payload.items || payload.tracks)
         if (summary && !Array.isArray(summary) && !Array.isArray(summary.items)) {
           root.detailLoading = false
-          root.detailNext = metadataPath + "/items?limit=50"
+          var firstPage = metadataPath + "/items?limit=50"
+          if (root.detailRefill) root.detailRefill = { items: [], next: firstPage }
+          else root.detailNext = firstPage
           root.loadMoreDetail()
           return
         }
       }
       var page = root.detailPageFromPayload(payload, type, parent)
+      root.detailLoading = false
+      if (root.keepRefilling(page.items, page.next)) return
       root.detailItems = page.items
       root.detailNext = page.next
-      root.detailLoading = false
       root.checkSavedItems(root.detailItems)
       if (type === "playlist" && Api.playlistRestoreShouldContinue(
           root.detailItems.length, root.detailRestoreTargetCount,
@@ -2352,8 +2407,20 @@ Item {
       detailItem)
   }
 
+  // A reload with more pages to come holds [items] back and reads on; else they are the new rows.
+  function keepRefilling(items, next) {
+    if (!detailRefill) return false
+    if (Api.playlistRestoreShouldContinue(items.length, detailRestoreTargetCount, next)) {
+      detailRefill = { items: items, next: next }
+      loadMoreDetail()
+      return true
+    }
+    detailRefill = null
+    return false
+  }
+
   function loadMoreDetail() {
-    var path = detailNext
+    var path = detailRefill ? detailRefill.next : detailNext
     var parent = detailItem
     if (!path || !parent || detailLoading) return
     var serial = detailSerial
@@ -2364,15 +2431,18 @@ Item {
       if (serial !== root.detailSerial) return
       root.detailLoading = false
       if (error) {
+        root.detailRefill = null
         root.detailRestoreTargetCount = 0
         if (!root.detailItems.length) root.detailMessage = error
         root.fail(error)
         return
       }
       var page = root.detailPageFromPayload(payload, type, parent)
-      root.detailItems = (type === "playlist"
-        ? root.detailItems.concat(page.items)
-        : Api.mergeUnique(root.detailItems, page.items))
+      var known = root.detailRefill ? root.detailRefill.items : root.detailItems
+      var items = type === "playlist" ? known.concat(page.items)
+        : Api.mergeUnique(known, page.items)
+      if (root.keepRefilling(items, page.next)) return
+      root.detailItems = items
       root.detailNext = page.next
       root.checkSavedItems(page.items)
       if (type === "playlist" && Api.playlistRestoreShouldContinue(
@@ -2622,6 +2692,7 @@ Item {
     for (var j = 0; j < apiDevices.length && next.length < 32; j++) {
       var sourceDevice = apiDevices[j]
       var apiDevice = Api.shallowCopy(sourceDevice)
+      var localVolumePreferred = false
       var discovered = localById[String(apiDevice.id || "")]
       if (discovered) {
         if (!apiDevice.local) apiDevice.name = discovered.name
@@ -2632,8 +2703,10 @@ Item {
         apiDevice.brand = discovered.brand
         apiDevice.model = discovered.model
         if (String(discovered.brand || "").toLowerCase() === "sonos"
-            && Api.normalizeVolumePercent(discovered.volumePercent) !== null)
+            && Api.normalizeVolumePercent(discovered.volumePercent) !== null) {
           apiDevice.volumePercent = discovered.volumePercent
+          localVolumePreferred = true
+        }
       }
       if (current) {
         var apiCurrentMatch = Api.playbackDevicesMatch(apiDevice, current)
@@ -3723,6 +3796,7 @@ Item {
     savedAudiobooks = []
     savedAudiobooksLoaded = false
     savedAudiobooksNext = ""
+    playlistRefill = null
     playlistItems = []
     playlistItemsNext = ""
     playlistItemsError = ""
@@ -3784,6 +3858,7 @@ Item {
     discoverRequestsFailed = 0
     discoverMessage = ""
     detailSerial++
+    detailRefill = null
     detailItem = null
     detailItems = []
     detailNext = ""

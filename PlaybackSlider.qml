@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Ui
+import "skin"
 
 import "Api.js" as Api
 
@@ -16,11 +17,74 @@ PanelSlider {
   property int feedbackTimeoutMs: 8000
   property string contextKey: ""
   property bool liveCommit: false
+  // The volume bar, which a skin draws as a level.
+  property bool level: false
+  // Where the bar stands, 0 to 1, with anything the pointer is doing to it.
+  readonly property real shownProgress: progress
 
   property real pendingValue: -1
   property double pendingStartedAt: 0
   property string pendingContextKey: ""
   readonly property bool awaitingFeedback: pendingValue >= minimum
+
+  // These stay outside the loaded face so each one gives the kit's own value
+  // back when the skin turns off.
+  Binding { target: root; property: "trackColor"; value: "transparent"; when: Skin.on }
+  Binding { target: root; property: "fillColor"; value: "transparent"; when: Skin.on }
+  Binding { target: root; property: "knobSize"; value: root.level ? Skin.grip : Skin.gripOn(root.width); when: Skin.on }
+  Binding { target: root; property: "knobColor"; value: "transparent"; when: Skin.on }
+  Binding { target: root; property: "implicitHeight"; value: 22 * Skin.u; when: Skin.on }
+  // The kit rings its knob with the bar's color, which would show round a flat, wide handle.
+  Binding { target: root; property: "bar"; value: quietBar; when: Skin.on && Skin.smooth && ["deck", "sprite"].indexOf(Skin.pack.gauge) >= 0 }
+  QtObject {
+    id: quietBar
+    readonly property color foreground: "transparent"
+    readonly property color background: "transparent"
+  }
+
+  Loader {
+    anchors.fill: parent
+    active: Skin.on
+    sourceComponent: Item {
+      Loader {
+        anchors.fill: parent
+        active: Skin.smooth && Skin.pack.gauge === "tube"
+        sourceComponent: GaugeTube { progress: root.progress; level: root.level }
+      }
+      Loader {
+        anchors.fill: parent
+        active: Skin.smooth && Skin.pack.gauge === "trough"
+        sourceComponent: GaugeTrough { progress: root.progress; level: root.level }
+      }
+      Loader {
+        anchors.fill: parent
+        active: Skin.smooth && Skin.pack.gauge === "deck"
+        sourceComponent: GaugeDeck { progress: root.progress; level: root.level }
+      }
+      Loader {
+        anchors.fill: parent
+        active: Skin.crisp && Skin.pack.gauge === "sprite"
+        sourceComponent: GaugeSprite { progress: root.progress; level: root.level; held: root.dragging }
+      }
+      Loader {
+        anchors.fill: parent
+        active: Skin.smooth && ["tube", "trough", "deck", "sprite"].indexOf(Skin.pack.gauge) < 0
+        sourceComponent: GaugeRibbon { progress: root.progress; level: root.level }
+      }
+      Loader {
+        anchors.fill: parent
+        active: !Skin.smooth
+        sourceComponent: Item {
+          Gauge {
+            y: Math.round((parent.height / Skin.u - 16) / 2) * Skin.u
+            width: parent.width
+            progress: root.progress
+            level: root.level
+          }
+        }
+      }
+    }
+  }
 
   value: awaitingFeedback ? pendingValue : sourceValue
 

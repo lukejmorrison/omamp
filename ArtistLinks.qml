@@ -13,6 +13,7 @@ Item {
   property alias font: label.font
   property alias maximumLineCount: label.maximumLineCount
   property alias elide: label.elide
+  property alias renderType: label.renderType
   property color accent: color
   readonly property bool linkHovered: linkMouseArea.containsMouse
     && root.linkAt(linkMouseArea.mouseX, linkMouseArea.mouseY) !== ""

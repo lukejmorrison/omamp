@@ -1,9 +1,11 @@
 import QtQuick
 import QtQuick.Controls
 import Quickshell
+import Quickshell.Io
 import qs.Commons
-import qs.Commons as Theme
 import qs.Ui
+import "skin"
+import "skin" as Theme
 
 import "Api.js" as Api
 
@@ -58,7 +60,7 @@ Item {
   readonly property bool artworkVisible: !service || service.artworkEnabled
 
   property string draftClientId: ""
-  property string draftDeviceName: "Omarchy Spotify"
+  property string draftDeviceName: "omAmp"
   property string draftIdleMinutes: "15"
   property bool draftShowMiniPlayer: true
   property bool draftShowArtwork: true
@@ -72,6 +74,7 @@ Item {
   property string panelCursorRegion: "footer"
   property string panelCursorAction: "play"
   property string popupReturnRegion: "page"
+  readonly property alias brandStage: stage
   property string popupReturnAction: "list"
   property bool draftShowTitle: true
   property bool draftShowArtist: false
@@ -123,7 +126,30 @@ Item {
   readonly property bool artistScopedSearchActive: currentTab === "detail"
     && service && service.detailItem && service.detailItem.type === "artist"
     && artistSearchText.trim() !== ""
-  readonly property bool shortcutsBlocked: mediaContextMenu.opened
+  // A skin cut from a .wsz is the player as separate Winamp windows: loose on the
+  // desktop, or together in this window. Signing in keeps the plain page.
+  // Going from one such skin to another turns the skin off for a moment; wait it out.
+  property bool winampHeld: false
+  readonly property bool winampOn: winampHeld && currentTab !== "login"
+  readonly property bool winampFloating: winampOn && Skin.winampMode !== "tiled"
+  readonly property alias winampRemovals: removals
+  Component.onCompleted: winampHeld = Skin.wszDeck
+  Connections {
+    target: Skin
+    function onWszDeckChanged() {
+      if (Skin.wszDeck) { winampRelease.stop(); root.winampHeld = true }
+      else winampRelease.restart()
+    }
+    function onOnChanged() { if (Skin.on && !Skin.wszDeck) root.winampHeld = false }
+  }
+  Timer { id: winampRelease; interval: 120; onTriggered: root.winampHeld = Skin.wszDeck }
+  onWinampOnChanged: {
+    if (winampOn) { clearShortcutMode(); if (dismissTransientPopup()) dismissTransientPopup() }
+    else if (opened) Qt.callLater(function() { focusScope.forceActiveFocus() })
+  }
+  WinampModel { id: winamp; panel: root }
+
+  readonly property bool shortcutsBlocked: winampOn || mediaContextMenu.opened
     || playlistPicker.opened || createPlaylistPopup.opened || sleepPopup.opened
     || shortcutHelpPopup.opened || lyricsInstallPopup.opened
   readonly property bool shortcutHintsEnabled: service
@@ -217,7 +243,7 @@ Item {
   function saveSettings(showStatus) {
     if (!service) return
     var values = {
-      deviceName: String(draftDeviceName || "").trim() || "Omarchy Spotify",
+      deviceName: String(draftDeviceName || "").trim() || "omAmp",
       idleShutdownMinutes: Math.max(0, Math.min(1440,
         Math.floor(Number(draftIdleMinutes) || 0))),
       showMiniPlayer: draftShowMiniPlayer ? "On" : "Off",
@@ -317,7 +343,7 @@ Item {
   }
 
   function connectionErrorText() {
-    if (!service) return "Omarchy Spotify is unavailable"
+    if (!service) return "omAmp is unavailable"
     return service.lastError || service.auth.lastError || service.daemon.lastError
   }
 
@@ -982,6 +1008,7 @@ Item {
       actions.push("search")
       if (searchScopeButton.visible) actions.push("scope")
     }
+    if (skinModeButton.visible) actions.push("look")
     actions.push("help")
     if (refreshButton.visible) actions.push("refresh")
     actions.push("close")
@@ -991,16 +1018,19 @@ Item {
   function footerCursorActions() {
     if (currentTab === "login") return []
     var actions = []
-    if (service && service.currentTrackSaveAvailable) actions.push("like")
-    if (service && service.currentTrackItem) actions.push("context")
+    var fit = playerRow.fit
+    if (fit > 0 && service && service.currentTrackSaveAvailable) actions.push("like")
+    if (fit > 0 && service && service.currentTrackItem) actions.push("context")
     if (service && service.currentArtistContextAvailable) actions.push("artist")
     if (service && service.currentAlbumContextAvailable) actions.push("album")
     if (service && service.playbackControllable)
-      actions.push("shuffle", "previous", "play", "next", "repeat")
+      actions = actions.concat(fit > 0 ? ["shuffle", "previous", "play", "next", "repeat"]
+        : ["previous", "play", "next"])
     else if (service && service.playbackStartable) actions.push("play")
-    if (service && service.lyricsAvailable) actions.push("lyrics")
+    if (fit > 1 && service && service.lyricsAvailable) actions.push("lyrics")
     if (service && service.lengthSeconds > 0 && service.playbackControllable)
       actions.push("seek")
+    if (extraNarrowWidth) return actions
     actions.push("devices", "sleep")
     if (service && service.volumeSupported) actions.push("volume")
     return actions
@@ -1246,6 +1276,7 @@ Item {
     else if (action === "search") focusSearch()
     else if (action === "scope") toggleSearchScope()
     else if (action === "help") toggleShortcutHelp()
+    else if (action === "look") Skin.toggleMode()
     else if (action === "filter-scan") {
       var scanning = pageCollection()
       if (scanning) {
@@ -1256,16 +1287,21 @@ Item {
     else if (action === "retry-search" && service) service.retrySearch(searchType)
     else if (action === "refresh") refreshButton.clicked()
     else if (action === "close") requestClose()
-    else if (action === "like" && service) service.toggleCurrentTrackSaved()
+    else if (action === "like" && service) likeCurrentTrack()
     else if (action === "context") openNowPlayingContext()
     else if (action === "artist") openCurrentArtist()
     else if (action === "album") openCurrentAlbum()
-    else if (action === "shuffle" && service)
-      service.setShuffle(!service.shuffle)
+    else if (action === "shuffle" && service) {
+      if (root.winampOn) winamp.toggleShuffle()
+      else service.setShuffle(!service.shuffle)
+    }
     else if (action === "previous" && service) service.previous()
-    else if (action === "play" && service) service.togglePlayback()
+    else if (action === "play" && service) togglePlayback()
     else if (action === "next" && service) service.next()
-    else if (action === "repeat" && service) service.cycleRepeat()
+    else if (action === "repeat" && service) {
+      if (root.winampOn) winamp.cycleRepeat()
+      else service.cycleRepeat()
+    }
     else if (action === "lyrics") openLyrics()
     else if (action === "devices") chooseTab("devices")
     else if (action === "sleep") sleepPopup.open()
@@ -1826,9 +1862,108 @@ Item {
       service.lengthSeconds))
   }
 
+  // --- skin moves -----------------------------------------------------------
+  // Every one of these runs after the command it belongs to has been sent.
+  function skinNavIcon(id) {
+    return { home: "\ue906", search: "\ue90b", discover: "\ue903", radio: "\ue904",
+      queue: "\ue905", library: "󰋑", playlists: "\ue901", setup: "󰒓" }[id] || ""
+  }
+
+  function movePlace(name) {
+    if (name === "volume") return outputControls.visible ? volumeSlider : null
+    if (name === "sleep") return outputControls.visible ? sleepButton : null
+    if (name === "player") return playerFooter
+    if (name === "refresh") return refreshButton
+    var page = Skin.on ? pageCollection() : null
+    if (!page) return null
+    if (name === "list") return page.listView
+    if (name === "sort") return page.sortControl
+    if (name === "playing") return page.playingRow()
+    return null
+  }
+
+  property int optimisticPlayState: -1
+  readonly property bool shownPlaying: optimisticPlayState >= 0
+    ? optimisticPlayState === 1 : !!(service && service.playing)
+
+  Timer {
+    id: optimisticPlayTimer
+    interval: 2500
+    repeat: false
+    onTriggered: root.optimisticPlayState = -1
+  }
+
+  Connections {
+    target: root.service
+    ignoreUnknownSignals: true
+    function onPlayingChanged() {
+      if (!root.service || root.optimisticPlayState < 0) return
+      if ((root.optimisticPlayState === 1) === !!root.service.playing) {
+        root.optimisticPlayState = -1
+        optimisticPlayTimer.stop()
+      }
+    }
+  }
+
+  function togglePlayback() {
+    if (!service || !service.playbackStartable) return
+    var on = !shownPlaying
+    optimisticPlayState = on ? 1 : 0
+    optimisticPlayTimer.restart()
+    service.togglePlayback()
+    if (!winampOn) moves.pulse(playButton, on)
+  }
+
+  function likeCurrentTrack() {
+    if (!service) return
+    var on = !service.currentTrackSaved
+    service.toggleCurrentTrackSaved()
+    var page = pageCollection()
+    var row = page && Skin.on ? page.playingRow() : null
+    moves.charm(currentTrackLikeButton, row, row && row.skinRow ? row.skinRow.titleEnd : 0, on)
+  }
+
+  function removeFromPlaylist(item, playlist) {
+    if (!service) return
+    var page = pageCollection()
+    if (Skin.on && currentTab === "playlists" && page && playlist
+        && service.selectedPlaylist && playlist.id === service.selectedPlaylist.id
+        && page.takeOut(item)) return
+    service.removePlaylistItem(item, playlist)
+  }
+
+  function undoRemove() {
+    var back = removals.undo()
+    var page = pageCollection()
+    if (page && back.length) page.bringBack(back.map(function(entry) { return entry.item }))
+  }
+
+  Removals { id: removals; service: root.service }
+  Binding { target: Skin; property: "keys"; value: root.shortcutModeLatched; when: root.opened }
+  // Keeps Skin.dpr at this window's scale; the loose Winamp windows have one of their own.
+  WinampReveal { id: reveal; window: window; shown: window.visible }
+  Connections {
+    target: root.service
+    ignoreUnknownSignals: true
+    // Every row shows a filled or an empty heart, so ask which one it is.
+    function onPlaylistItemsChanged() { Qt.callLater(root.checkHearts); channelZoom.filled() }
+    function onSleepEndsAtChanged() { Qt.callLater(root.sleepMove) }
+    function onSleepModeChanged() { Qt.callLater(root.sleepMove) }
+  }
+  function checkHearts() {
+    if (Skin.on && opened && service && service.accountConnected
+        && service.playlistItems.length) service.checkSavedItems(service.playlistItems)
+  }
+  function sleepMove() {
+    if (!service) return
+    moves.snooze(service.sleepActive ? Math.max(1, service.sleepRemainingSeconds / 60) : 0)
+  }
+
   function setPanelVolume(value, live) {
     if (!service || !service.volumeSupported) return
+    var before = volumeSlider.shownProgress
     service.setVolume(Api.nextVolume(value, 0), live === true)
+    if (live !== true && !winampOn) moves.tide(before)
   }
 
   function adjustVolume(delta) {
@@ -1840,7 +1975,9 @@ Item {
   }
 
   function toggleMute() {
+    var before = volumeSlider.shownProgress
     if (service) service.toggleMute()
+    if (!winampOn) moves.tide(before)
   }
 
   function toggleShortcutHelp() {
@@ -1885,7 +2022,7 @@ Item {
     }
     closingFromHost = false
     opened = true
-    if (payload.shortcutLatch) {
+    if (payload.shortcutLatch && !winampOn) {
       latchShortcutMode()
       panelCursorActive = true
       ensurePanelCursor("footer")
@@ -1902,11 +2039,13 @@ Item {
         service.search(searchText, searchType)
     }
     Qt.callLater(function() {
-      focusScope.forceActiveFocus()
+      if (!root.winampOn) focusScope.forceActiveFocus()
+      else if (payload.winamp) winamp.arrive(String(payload.winamp))
     })
   }
 
   function close() {
+    removals.flush()
     persistUiState()
     clearShortcutMode()
     closingFromHost = true
@@ -2165,7 +2304,8 @@ Item {
     var destination = position >= 0 && direction
       ? Api.listIndexAfterMove(items.length, position, direction) : -1
     return {
-      available: !!service && !!contextPlaylist && destination >= 0,
+      available: !!service && !!contextPlaylist && destination >= 0
+        && !removals.waiting.length,
       playlist: contextPlaylist,
       position: position,
       direction: direction,
@@ -2221,7 +2361,7 @@ Item {
     y: Math.max(Style.space(8), (window.height - height) / 2)
     width: Math.min(Style.space(640), window.width - Style.space(32))
     height: Math.min(Style.space(560), window.height - Style.space(24))
-    padding: Style.space(12)
+    padding: Style.space(Skin.on ? 14 : 12)
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -2230,6 +2370,7 @@ Item {
     onClosed: Qt.callLater(function() { focusScope.forceActiveFocus() })
 
     background: BorderSurface {
+      skin: "menu"
       color: root.popupBackground
       radius: Style.cornerRadius
       borderSpec: root.popupBorderSpec
@@ -2340,7 +2481,8 @@ Item {
 
                 BorderSurface {
                   id: shortcutKey
-                  width: shortcutKeyText.implicitWidth + Style.space(12)
+                  skin: "keycap"
+                  width: shortcutKeyText.implicitWidth + Style.space(Skin.on ? 14 : 12)
                   height: shortcutKeyText.implicitHeight + Style.space(6)
                   radius: Style.cornerRadius
                   color: Style.normalFillFor(root.foreground, root.accent)
@@ -2350,7 +2492,7 @@ Item {
                     id: shortcutKeyText
                     anchors.centerIn: parent
                     text: String(shortcutRow.modelData.keys || "")
-                    color: root.foreground
+                    color: Skin.on ? Skin.p.capInk : root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                     font.bold: true
@@ -2371,7 +2513,7 @@ Item {
     y: Math.max(Style.space(8), (window.height - height) / 2)
     width: Math.min(Style.space(400), window.width - Style.space(32))
     height: lyricsInstallContent.implicitHeight + padding * 2
-    padding: Style.space(10)
+    padding: Style.space(Skin.on ? 14 : 10)
     modal: true
     focus: true
     closePolicy: root.service && root.service.lyricsPluginBusy
@@ -2386,6 +2528,7 @@ Item {
     }
 
     background: BorderSurface {
+      skin: "notice"
       color: root.popupBackground
       radius: Style.cornerRadius
       borderSpec: root.popupBorderSpec
@@ -2419,7 +2562,7 @@ Item {
     width: Math.min(Style.space(310), window.width - Style.space(24))
     height: Math.min(window.height - Style.space(24),
       contextMenuContent.implicitHeight + padding * 2)
-    padding: Style.space(6)
+    padding: Style.space(Skin.on ? 12 : 6)
     modal: true
     dim: false
     focus: true
@@ -2446,6 +2589,7 @@ Item {
     }
 
     background: BorderSurface {
+      skin: "menu"
       color: root.popupBackground
       radius: Style.cornerRadius
       borderSpec: root.popupBorderSpec
@@ -2692,7 +2836,7 @@ Item {
         iconText: "󰅖"
         onClicked: {
           mediaContextMenu.close()
-          root.service.removePlaylistItem(root.contextItem, root.contextPlaylist)
+          root.removeFromPlaylist(root.contextItem, root.contextPlaylist)
         }
       }
 
@@ -2735,12 +2879,13 @@ Item {
     y: Math.max(Style.space(8), (window.height - height) / 2)
     width: Math.min(Style.space(410), window.width - Style.space(32))
     height: Math.min(Style.space(520), pickerContent.implicitHeight + padding * 2)
-    padding: Style.space(8)
+    padding: Style.space(Skin.on ? 13 : 8)
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     background: BorderSurface {
+      skin: "menu"
       color: root.popupBackground
       radius: Style.cornerRadius
       borderSpec: root.popupBorderSpec
@@ -2848,7 +2993,7 @@ Item {
     y: Math.max(Style.space(8), (window.height - height) / 2)
     width: Math.min(Style.space(400), window.width - Style.space(24))
     height: createPlaylistContent.implicitHeight + padding * 2
-    padding: Style.space(9)
+    padding: Style.space(Skin.on ? 14 : 9)
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -2860,6 +3005,7 @@ Item {
     onClosed: root.createPlaylistName = ""
 
     background: BorderSurface {
+      skin: "notice"
       color: root.popupBackground
       radius: Style.cornerRadius
       borderSpec: root.popupBorderSpec
@@ -2934,7 +3080,7 @@ Item {
     y: Math.max(Style.space(8), window.height - height - Style.space(130))
     width: Math.min(Style.space(270), window.width - Style.space(24))
     height: sleepContent.implicitHeight + padding * 2
-    padding: Style.space(7)
+    padding: Style.space(Skin.on ? 14 : 7)
     modal: false
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -2954,6 +3100,7 @@ Item {
     }
 
     background: BorderSurface {
+      skin: "notice"
       color: root.popupBackground
       radius: Style.cornerRadius
       borderSpec: root.popupBorderSpec
@@ -3035,15 +3182,15 @@ Item {
 
   FloatingWindow {
     id: window
-    visible: root.opened
-    title: "Omarchy Spotify"
-    color: root.background
+    visible: root.opened && !root.winampFloating
+    title: "omAmp"
+    color: Skin.on ? "transparent" : root.background
     implicitWidth: 980
     implicitHeight: 720
     minimumSize: Qt.size(700, 560)
 
     onVisibleChanged: {
-      if (!visible && root.opened && !root.closingFromHost) root.requestClose()
+      if (!visible && root.opened && !root.closingFromHost && !root.winampFloating) root.requestClose()
     }
     FocusScope {
       id: focusScope
@@ -3231,7 +3378,7 @@ Item {
           && root.service && root.service.playbackStartable
         onActivated: {
           root.latchShortcutMode(sequence)
-          if (root.service) root.service.togglePlayback()
+          root.togglePlayback()
         }
       }
       Shortcut {
@@ -3267,7 +3414,8 @@ Item {
           && root.service && root.service.playbackControllable
         onActivated: {
           root.latchShortcutMode(sequence)
-          root.service.setShuffle(!root.service.shuffle)
+          if (root.winampOn) winamp.toggleShuffle()
+          else root.service.setShuffle(!root.service.shuffle)
         }
       }
       Shortcut {
@@ -3276,7 +3424,8 @@ Item {
           && root.service && root.service.playbackControllable
         onActivated: {
           root.latchShortcutMode(sequence)
-          root.service.cycleRepeat()
+          if (root.winampOn) winamp.cycleRepeat()
+          else root.service.cycleRepeat()
         }
       }
       Shortcut {
@@ -3332,24 +3481,134 @@ Item {
         onActivated: root.disableShortcutHints()
       }
 
+      // A springy skin zooms a page in from where it was picked. The page has
+      // already changed; this only shows it.
+      ParallelAnimation {
+        id: channelZoom
+        property real size: 1
+        property real strength: 1
+        property real fromX: 0
+        property real fromY: 0
+        readonly property string spot: root.currentTab + "|" + (!root.service ? ""
+          : root.currentTab === "playlists" && root.service.selectedPlaylist ? root.service.selectedPlaylist.id
+          : root.currentTab === "detail" && root.service.detailItem ? root.service.detailItem.uri || root.service.detailItem.id : "")
+        // The songs of a playlist come a moment after its page. Zoom once more with
+        // them, or all that zooms in is an empty page.
+        property bool empty: false
+        function filled() {
+          if (!empty || !root.service || !root.service.playlistItems.length) return
+          empty = false
+          if (!Skin.springs || !root.opened) return
+          zoomFade.from = 0.35
+          restart()
+        }
+        onSpotChanged: if (Skin.springs && root.opened) {
+          empty = root.currentTab === "playlists" && !!root.service && !root.service.playlistItems.length
+          zoomFade.from = 0
+          var at = stagePointer.hovered && !Skin.keys
+            ? pageLoader.parent.mapFromItem(stage, stagePointer.point.position.x, stagePointer.point.position.y) : null
+          fromX = at ? Math.max(0, Math.min(pageLoader.width, at.x)) : pageLoader.width / 2
+          fromY = at ? Math.max(0, Math.min(pageLoader.height, at.y - pageLoader.y)) : pageLoader.height / 2
+          restart()
+        }
+        onStopped: { size = 1; strength = 1 }
+        NumberAnimation { target: channelZoom; property: "size"; from: 0.94; to: 1; duration: 190; easing.type: Easing.OutCubic }
+        NumberAnimation { id: zoomFade; target: channelZoom; property: "strength"; from: 0; to: 1; duration: 150; easing.type: Easing.OutQuad }
+      }
+      Connections {
+        target: Skin
+        function onSpringsChanged() { if (!Skin.springs) channelZoom.stop() }
+      }
+
       Item {
+        id: stage
+        visible: !root.winampOn
         anchors.fill: parent
-        anchors.margins: Style.space(14)
+        HoverHandler { id: stagePointer; enabled: Skin.springy }
+        transform: Translate { x: moves.shake }
+        readonly property real edge: Skin.on ? 0 : Style.space(14)
+
+        NineSlice {
+          visible: Skin.on && !Skin.wszDeck
+          width: parent.width
+          height: Math.round(parent.height / Skin.u / 2) * Skin.u
+          art: Skin.mode + "-tray-t"
+          tile: !!Skin.tray.tile
+          across: Skin.tray.tile === "x"
+          sliceTop: Skin.tray.slice[0]
+          sliceRight: Skin.tray.slice[1]
+          sliceBottom: 0
+          sliceLeft: Skin.tray.slice[3]
+        }
+        NineSlice {
+          visible: Skin.on && !Skin.wszDeck
+          y: Math.round(parent.height / Skin.u / 2) * Skin.u
+          width: parent.width
+          height: parent.height - y
+          art: Skin.mode + "-tray-b"
+          tile: !!Skin.tray.tile
+          across: Skin.tray.tile === "x"
+          sliceTop: 0
+          sliceRight: Skin.tray.slice[1]
+          sliceBottom: Skin.tray.slice[2]
+          sliceLeft: Skin.tray.slice[3]
+        }
+        Loader {
+          width: parent.width
+          active: Skin.on && !Skin.wszDeck && !!Skin.tray.crest
+          sourceComponent: Item { Crest { spec: Skin.tray.crest } }
+        }
+        Loader {
+          anchors.fill: parent
+          active: Skin.smooth && !Skin.wszDeck && !!Skin.tray.grain
+          sourceComponent: Item { Grain { spec: Skin.tray.grain } }
+        }
+        Loader {
+          anchors.fill: parent
+          active: Skin.crisp && !Skin.wszDeck && !!Skin.tray.titleKeys
+          sourceComponent: TitleKeys {
+            spec: Skin.tray.titleKeys
+            onAway: root.requestClose()
+            onSwap: {
+              if (root.service) root.service.invokePlayerShortcut("toggleMiniPlayerShortcut")
+              root.requestClose()
+            }
+          }
+        }
+        // Modular resizable PLEDIT.BMP frame for Winamp .wsz skins.
+        Loader {
+          anchors.fill: parent
+          active: Skin.wszDeck
+          sourceComponent: PleditFrame {
+            onCloseClicked: root.requestClose()
+            onShadeClicked: {
+              if (root.service) root.service.invokePlayerShortcut("toggleMiniPlayerShortcut")
+              root.requestClose()
+            }
+          }
+        }
 
         Row {
           id: workspace
+          clip: Skin.wszDeck
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.top: parent.top
           anchors.bottom: footerSeparator.top
-          anchors.bottomMargin: Style.space(10)
-          spacing: sidebar.visible ? Style.space(10) : 0
+          anchors.leftMargin: Skin.wszDeck ? Math.round(14 * Skin.artUnit) : (Skin.on ? Skin.px(11) : stage.edge)
+          anchors.rightMargin: Skin.wszDeck ? Math.round(22 * Skin.artUnit) : (Skin.on ? Skin.px(12) : stage.edge)
+          anchors.topMargin: Skin.wszDeck ? Math.round(22 * Skin.artUnit) : (Skin.on ? Skin.px(12 + Skin.head) : stage.edge)
+          anchors.bottomMargin: Style.space(Skin.on ? 5 : 10)
+          spacing: sidebar.visible ? Style.space(Skin.on ? 4 : 10) : 0
 
           BorderSurface {
             id: sidebar
+            readonly property bool racked: root.compactWidth && Skin.drawn("rack")
+            skin: racked ? "rack" : "library"
             visible: root.currentTab !== "login" && !root.extraNarrowWidth
             width: visible
               ? (root.compactWidth ? Style.space(54)
+                : Skin.on ? Skin.px(171)
                 : Math.min(Style.space(214), Math.max(Style.space(176), workspace.width * 0.225)))
               : 0
             height: parent.height
@@ -3357,47 +3616,89 @@ Item {
             color: Style.normalFillFor(root.foreground, root.accent)
             borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
 
-            Row {
+            Loader {
+              active: brandRow.plated
+              anchors.fill: brandRow
+              anchors.leftMargin: -Skin.px(Skin.frame("plate").out || 8)
+              anchors.rightMargin: -Skin.px(Skin.frame("plate").out || 8)
+              sourceComponent: Frame { name: "plate" }
+            }
+
+            // Measured apart from the label, so its width never waits for itself.
+            TextMetrics {
+              id: brandTitleMetrics
+              font: brandTitleText.font
+              text: brandTitleText.text
+            }
+
+            Item {
               id: brandRow
+              objectName: "brand-row"
               visible: !root.compactHeight
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: parent.top
-              anchors.margins: visible ? Style.space(11) : 0
-              height: visible ? Style.space(42) : 0
-              spacing: Style.space(9)
+              readonly property bool plated: Skin.on && visible && !root.compactWidth
+              anchors.margins: visible ? Style.space(plated ? 20 : 11) : 0
+              anchors.topMargin: Skin.on ? (visible ? Skin.px(13) : Skin.px(8))
+                : (visible ? Style.space(11) : 0)
+              height: visible ? Style.space(plated ? 23 : 42) : 0
+              // The words may use the whole plate, which is wider than this row: all
+              // but the glyph, the gap beside it and the same air at both ends.
+              readonly property real plateRoom: width
+                + 2 * Skin.px(Skin.frame("plate").out || 8) - Style.space(36)
 
-              OpticalGlyph {
-                width: root.compactWidth ? parent.width : Style.space(18)
-                height: parent.height
-                text: ""
-                color: root.accent
-                fontFamily: root.fontFamily
-                fontSize: Style.font.iconLarge
-              }
+              Row {
+                objectName: "brand-content"
+                // Placed by numbers. Anchors that switch between filling and centering
+                // leave the old width behind, and the words then stand off center.
+                width: brandRow.plated ? implicitWidth : parent.width
+                height: brandRow.plated ? implicitHeight : parent.height
+                x: brandRow.plated ? Math.round((parent.width - width) / 2) : 0
+                y: brandRow.plated ? Math.round((parent.height - height) / 2) : 0
+                spacing: Style.space(Skin.on ? 6 : 9)
 
-              Column {
-                visible: !root.compactWidth
-                width: Math.max(40, parent.width - Style.space(38))
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 0
-
-                Text {
-                  width: parent.width
-                  text: "Music"
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.subtitle
-                  font.bold: true
-                  elide: Text.ElideRight
+                OpticalGlyph {
+                  width: root.compactWidth ? brandRow.width : Style.space(brandRow.plated ? 16 : 18)
+                  height: brandRow.plated ? Skin.px(16) : brandRow.height
+                  anchors.verticalCenter: brandRow.plated ? parent.verticalCenter : undefined
+                  text: ""
+                  color: !Skin.on ? root.accent
+                    : root.compactWidth && Skin.p.compactLogo ? Skin.p.compactLogo : Skin.p.logo
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.iconLarge
                 }
-                Text {
-                  width: parent.width
-                  text: "for Spotify"
-                  color: root.muted
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
+
+                Column {
+                  visible: !root.compactWidth
+                  // Two over: hinted letters can come out a hair wider than they measure.
+                  width: brandRow.plated
+                    ? Math.min(Math.ceil(brandTitleMetrics.advanceWidth) + 2, Math.max(40, brandRow.plateRoom))
+                    : Math.max(40, brandRow.width - Style.space(38))
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: 0
+
+                  Text {
+                    id: brandTitleText
+                    objectName: "brand-title"
+                    width: parent.width
+                    text: brandRow.plated ? "Music for Spotify" : "Music"
+                    color: brandRow.plated ? Skin.p.plateInk : root.foreground
+                    skinShadow: brandRow.plated ? Skin.p.plateShadow : ""
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.step("brand", Style.font.subtitle)
+                    font.bold: true
+                    elide: Text.ElideRight
+                  }
+                  Text {
+                    width: parent.width
+                    visible: !brandRow.plated
+                    text: "for Spotify"
+                    color: root.muted
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
                 }
               }
             }
@@ -3407,8 +3708,9 @@ Item {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: brandRow.visible ? brandRow.bottom : parent.top
-              anchors.margins: Style.space(8)
-              spacing: Style.space(2)
+              anchors.margins: Style.space(Skin.on ? 13 : 8)
+              anchors.topMargin: Skin.on ? (brandRow.visible ? Skin.px(5) : Skin.px(12)) : Style.space(8)
+              spacing: Style.space(Skin.on ? 1 : 2)
 
               PanelSeparator {
                 width: parent.width
@@ -3424,10 +3726,12 @@ Item {
                   width: primaryNavigation.width
                   text: root.compactWidth ? "" : modelData.label
                   iconText: root.compactWidth ? "" : modelData.icon
+                  skinIcon: root.compactWidth ? "" : root.skinNavIcon(modelData.id)
                   foreground: root.foreground
                   selected: radioEntry ? root.radioNavigationSelected()
                     : root.currentTab === modelData.id
                   leftAlign: !root.compactWidth
+                  skinKind: sidebar.racked ? "nav" : ""
                   horizontalPadding: root.compactWidth
                     ? 0 : Style.spacing.controlPaddingX
                   focusable: false
@@ -3450,10 +3754,11 @@ Item {
                   }
                   OpticalGlyph {
                     anchors.fill: parent
+                    scale: parent.skinPop
                     visible: root.compactWidth
-                    text: modelData.icon
-                    color: parent.selected
-                      ? Style.selectedStateColor(root.foreground, root.accent)
+                    text: Skin.on ? root.skinNavIcon(modelData.id) : modelData.icon
+                    color: parent.selected && sidebar.racked ? Skin.p.selInk
+                      : parent.selected ? Style.selectedStateColor(root.foreground, root.accent)
                       : root.foreground
                     fontFamily: root.fontFamily
                     fontSize: Style.font.icon
@@ -3467,21 +3772,31 @@ Item {
               }
             }
 
+            Loader {
+              active: Skin.drawn("section")
+              visible: playlistShortcutsHeading.visible
+              anchors.fill: playlistShortcutsHeading
+              anchors.leftMargin: -Skin.px(11)
+              anchors.rightMargin: -Skin.px(6)
+              anchors.topMargin: -Skin.px(2)
+              anchors.bottomMargin: -Skin.px(2)
+              sourceComponent: Frame { name: "section" }
+            }
             Text {
               id: playlistShortcutsHeading
               visible: !root.compactWidth
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: primaryNavigation.bottom
-              anchors.leftMargin: Style.space(13)
+              anchors.leftMargin: Style.space(Skin.on ? 18 : 13)
               anchors.rightMargin: Style.space(13)
-              anchors.topMargin: Style.space(9)
-              height: visible ? implicitHeight : 0
+              anchors.topMargin: Style.space(Skin.on ? 4 : 9)
+              height: visible ? contentHeight : 0
               text: "YOUR LIBRARY"
-              color: root.muted
+              color: Skin.drawn("section") && Skin.p.sectionInk ? Skin.p.sectionInk : root.muted
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
-              font.bold: true
+              font.bold: !Skin.on
             }
 
             Column {
@@ -3490,10 +3805,10 @@ Item {
               anchors.right: parent.right
               anchors.top: playlistShortcutsHeading.visible
                 ? playlistShortcutsHeading.bottom : primaryNavigation.bottom
-              anchors.leftMargin: Style.space(8)
-              anchors.rightMargin: Style.space(8)
-              anchors.topMargin: Style.space(6)
-              spacing: Style.space(2)
+              anchors.leftMargin: Style.space(Skin.on ? 13 : 8)
+              anchors.rightMargin: Style.space(Skin.on ? 13 : 8)
+              anchors.topMargin: Style.space(Skin.on ? 3 : 6)
+              spacing: Style.space(Skin.on ? 0 : 2)
 
               Button {
                 width: parent.width
@@ -3502,6 +3817,7 @@ Item {
                 foreground: root.foreground
                 selected: root.currentTab === "library"
                 leftAlign: !root.compactWidth
+                skinKind: sidebar.racked ? "nav" : ""
                 horizontalPadding: root.compactWidth
                   ? 0 : Style.spacing.controlPaddingX
                 focusable: false
@@ -3514,10 +3830,11 @@ Item {
                 KeyHint { region: "sidebar"; action: "nav-library" }
                 OpticalGlyph {
                   anchors.fill: parent
+                  scale: parent.skinPop
                   visible: root.compactWidth
                   text: "󰋑"
-                  color: parent.selected
-                    ? Style.selectedStateColor(root.foreground, root.accent)
+                  color: parent.selected && sidebar.racked ? Skin.p.selInk
+                    : parent.selected ? Style.selectedStateColor(root.foreground, root.accent)
                     : root.foreground
                   fontFamily: root.fontFamily
                   fontSize: Style.font.icon
@@ -3535,9 +3852,15 @@ Item {
                       - parent.spacing)
                   text: root.compactWidth ? "" : "Playlists"
                   iconText: root.compactWidth ? "" : "󱁐"
+                  skinIcon: root.compactWidth ? "" : "\ue901"
                   foreground: root.foreground
+                  // A skin marks the open playlist below, and this only in bold.
                   selected: root.currentTab === "playlists"
+                    && !(Skin.on && !root.compactWidth && root.service
+                      && root.service.selectedPlaylist)
+                  skinLit: root.currentTab === "playlists"
                   leftAlign: !root.compactWidth
+                  skinKind: sidebar.racked ? "nav" : ""
                   horizontalPadding: root.compactWidth
                     ? 0 : Style.spacing.controlPaddingX
                   focusable: false
@@ -3550,10 +3873,11 @@ Item {
                   KeyHint { region: "sidebar"; action: "nav-playlists" }
                   OpticalGlyph {
                     anchors.fill: parent
+                    scale: parent.skinPop
                     visible: root.compactWidth
-                    text: "󱁐"
-                    color: parent.selected
-                      ? Style.selectedStateColor(root.foreground, root.accent)
+                    text: sidebar.racked ? "\ue901" : "󱁐"
+                    color: parent.selected && sidebar.racked ? Skin.p.selInk
+                      : parent.selected ? Style.selectedStateColor(root.foreground, root.accent)
                       : root.foreground
                     fontFamily: root.fontFamily
                     fontSize: Style.font.icon
@@ -3564,7 +3888,8 @@ Item {
                   id: createPlaylistShortcut
                   width: root.compactWidth
                     ? parent.width : implicitWidth
-                  text: "+"
+                  text: Skin.on ? "" : "+"
+                  iconText: Skin.on ? "󰐕" : ""
                   foreground: root.foreground
                   fontSize: Style.font.subtitle
                   horizontalPadding: Style.space(7)
@@ -3582,6 +3907,27 @@ Item {
               }
             }
 
+            PanelSeparator {
+              visible: Skin.on && !root.compactWidth
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.leftMargin: Style.space(14)
+              anchors.rightMargin: Style.space(14)
+              anchors.top: libraryNavigation.bottom
+              anchors.topMargin: Style.space(2)
+              foreground: root.foreground
+            }
+            PanelSeparator {
+              visible: Skin.on && !root.compactWidth
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.leftMargin: Style.space(14)
+              anchors.rightMargin: Style.space(14)
+              anchors.bottom: setupNavButton.top
+              anchors.bottomMargin: Style.space(3)
+              foreground: root.foreground
+            }
+
             ListView {
               id: playlistShortcuts
               visible: !root.compactWidth
@@ -3590,6 +3936,8 @@ Item {
               anchors.top: libraryNavigation.bottom
               anchors.bottom: setupNavButton.top
               anchors.margins: Style.space(8)
+              anchors.leftMargin: Style.space(Skin.on ? 13 : 8)
+              anchors.rightMargin: Style.space(Skin.on ? 13 : 8)
               model: root.service ? root.service.sidebarPlaylists() : []
               clip: true
               spacing: Style.space(1)
@@ -3619,6 +3967,8 @@ Item {
                 width: ListView.view.width
                 text: root.sidebarPlaylistName(modelData)
                 iconText: "󰲸"
+                skinIcon: "\ue900"
+                skinPointer: true
                 foreground: root.foreground
                 leftAlign: true
                 focusable: false
@@ -3658,13 +4008,14 @@ Item {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.bottom: parent.bottom
-              anchors.margins: Style.space(8)
+              anchors.margins: Style.space(Skin.on ? 13 : 8)
               text: root.compactWidth ? "" : "Settings"
               iconText: root.compactWidth ? ""
                 : (root.service && root.service.auth.loggedIn ? "󰀄" : "󰒓")
               foreground: root.foreground
               selected: root.currentTab === "setup"
               leftAlign: !root.compactWidth
+              skinKind: sidebar.racked ? "nav" : ""
               focusable: false
               hasCursor: root.cursorOn("sidebar", "nav-settings")
               tooltipText: root.shortcutHint("Settings", "Ctrl+,")
@@ -3675,10 +4026,11 @@ Item {
               }
               OpticalGlyph {
                 anchors.fill: parent
+                scale: parent.skinPop
                 visible: root.compactWidth
                 text: root.service && root.service.auth.loggedIn ? "󰀄" : "󰒓"
-                color: parent.selected
-                  ? Style.selectedStateColor(root.foreground, root.accent)
+                color: parent.selected && sidebar.racked ? Skin.p.selInk
+                  : parent.selected ? Style.selectedStateColor(root.foreground, root.accent)
                   : root.foreground
                 fontFamily: root.fontFamily
                 fontSize: Style.font.icon
@@ -3718,7 +4070,8 @@ Item {
 
                   OpticalGlyph {
                     anchors.fill: parent
-                    text: modelData.icon
+                    scale: parent.skinPop
+                    text: Skin.on ? root.skinNavIcon(modelData.id) : modelData.icon
                     color: parent.selected
                       ? Style.selectedStateColor(root.foreground, root.accent)
                       : root.foreground
@@ -3737,14 +4090,15 @@ Item {
                 ? extraNarrowNavigation.bottom : parent.top
               anchors.topMargin: extraNarrowNavigation.visible
                 ? Style.space(4) : 0
-              height: Style.space(52)
-              spacing: Style.space(5)
+              height: Style.space(Skin.on ? 38 : 52)
+              spacing: Style.space(Skin.on ? 2 : 5)
 
               Button {
                 id: backButton
                 visible: root.currentTab === "detail" || root.navigationStack.length > 0
                 anchors.verticalCenter: parent.verticalCenter
                 iconText: "󰁍"
+                skinKind: "key"
                 foreground: root.foreground
                 tooltipText: root.shortcutHint("Back", "Alt+Left")
                 focusable: false
@@ -3759,15 +4113,21 @@ Item {
                   - (backButton.visible ? backButton.width + parent.spacing : 0)
                   - (shortcutHintsDismissButton.visible
                     ? shortcutHintsDismissButton.width : 0)
-                  - shortcutHelpButton.width - refreshButton.width - closeButton.width
+                  - (skinMark.visible ? skinMark.width + parent.spacing : 0)
+                  - (skinModeButton.visible ? skinModeButton.width + parent.spacing : 0)
+                  - shortcutHelpButton.width - closeButton.width
+                  - (Skin.on && !refreshButton.visible
+                    ? -parent.spacing : refreshButton.width)
                   - parent.spacing * (shortcutHintsDismissButton.visible ? 4 : 3))
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Style.space(1)
 
                 Text {
                   width: parent.width
+                  leftPadding: Skin.on && backButton.visible ? Skin.px(4) : 0
                   text: root.pageTitle()
-                  color: root.foreground
+                  color: Skin.tone("titleInk", root.foreground)
+                  skinShadow: Skin.on ? Skin.p.shadow : ""
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.title
                   font.bold: true
@@ -3776,8 +4136,11 @@ Item {
 
                 Text {
                   width: parent.width
-                  text: root.pageSubtitle()
-                  color: root.muted
+                  leftPadding: Skin.on && backButton.visible ? Skin.px(4) : 0
+                  // A skin says what just happened here, not in a box above the list.
+                  text: Skin.on && root.service && root.service.statusMessage !== ""
+                    ? root.service.statusMessage : root.pageSubtitle()
+                  color: Skin.tone("titleDim", root.muted)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   elide: Text.ElideRight
@@ -3796,11 +4159,45 @@ Item {
                 onClicked: root.disableShortcutHints()
               }
 
+              // A skin's own mark (art `mark-head`), while the title leaves room for it.
+              Item {
+                id: skinMark
+                visible: Skin.smooth && !!Skin.tray.mark && !shortcutHintsDismissButton.visible
+                  && pageHeader.width >= Skin.px(Skin.tray.mark + 330)
+                width: Skin.px((Skin.tray.mark || 0) + 14)
+                height: parent.height
+                Image {
+                  source: skinMark.visible ? Skin.modeArt("markhead") : ""
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Skin.px(Skin.tray.mark || 0)
+                  height: implicitWidth > 0 ? width * implicitHeight / implicitWidth : 0
+                  smooth: true
+                }
+              }
+
+              // Only for a skin with its own day and night looks.
+              Button {
+                id: skinModeButton
+                visible: Skin.on && Skin.canToggleMode
+                anchors.verticalCenter: parent.verticalCenter
+                iconText: Skin.night ? "󰖔" : "󰖙"
+                skinKind: "key"
+                foreground: root.foreground
+                tooltipText: Skin.night ? "Switch to the day look" : "Switch to the night look"
+                focusable: false
+                hasCursor: root.cursorOn("header", "look")
+                onClicked: Skin.toggleMode()
+                onHovered: function(on) { if (on) root.setPanelCursor("header", "look") }
+                KeyHint { region: "header"; action: "look" }
+              }
+
               Button {
                 id: shortcutHelpButton
                 visible: !root.extraNarrowWidth
                 anchors.verticalCenter: parent.verticalCenter
-                text: "?"
+                text: Skin.on ? "" : "?"
+                iconText: Skin.on ? "\ue902" : ""
+                skinKind: "key"
                 foreground: root.foreground
                 fontSize: Style.font.subtitle
                 tooltipText: root.shortcutHint("Keyboard shortcuts", "Ctrl+/")
@@ -3816,6 +4213,7 @@ Item {
                 visible: root.currentTab !== "login" && root.currentTab !== "setup"
                 anchors.verticalCenter: parent.verticalCenter
                 iconText: "󰑐"
+                skinKind: "key"
                 foreground: root.foreground
                 tooltipText: "Refresh"
                 focusable: false
@@ -3826,6 +4224,8 @@ Item {
                 KeyHint { region: "header"; action: "refresh" }
                 onClicked: {
                   if (!root.service) return
+                  removals.flush()
+                  Qt.callLater(moves.decoy)
                   if (root.showingUniversalSearch) root.runUnifiedSearch(true)
                   else if (root.currentTab === "detail" && root.service.detailItem)
                     root.service.openDetail(root.service.detailItem,
@@ -3841,6 +4241,8 @@ Item {
                 id: closeButton
                 anchors.verticalCenter: parent.verticalCenter
                 iconText: "󰅖"
+                skinKind: "key"
+                skinWarn: root.escapeCloseArmed
                 foreground: root.escapeCloseArmed ? Theme.Color.urgent : root.foreground
                 bordered: root.escapeCloseArmed
                 borderSpec: root.escapeCloseArmed
@@ -3859,13 +4261,15 @@ Item {
 
             BorderSurface {
               id: statusBanner
+              skin: root.service && root.service.lastError !== "" ? "bad" : "ok"
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: pageHeader.bottom
               anchors.topMargin: visible ? Style.space(6) : 0
-              implicitHeight: visible ? messageText.implicitHeight + Style.space(12) : 0
+              implicitHeight: visible ? messageText.implicitHeight + Style.space(Skin.on ? 22 : 12) : 0
               height: implicitHeight
-              visible: root.service && (root.service.lastError !== "" || root.service.statusMessage !== "")
+              visible: root.service && (root.service.lastError !== ""
+                || !Skin.on && root.service.statusMessage !== "")
               color: root.service && root.service.lastError !== ""
                 ? Style.selectedFillFor(root.foreground, Theme.Color.urgent)
                 : Style.normalFillFor(root.foreground, root.accent)
@@ -3876,7 +4280,7 @@ Item {
               Text {
                 id: messageText
                 anchors.fill: parent
-                anchors.margins: Style.space(6)
+                anchors.margins: Style.space(Skin.on ? 11 : 6)
                 text: !root.service ? "" : (root.service.lastError || root.service.statusMessage)
                 color: root.foreground
                 font.family: root.fontFamily
@@ -3892,12 +4296,15 @@ Item {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: statusBanner.visible ? statusBanner.bottom : pageHeader.bottom
-              anchors.topMargin: visible ? Style.space(8) : 0
-              height: visible ? Style.space(38) : 0
+              anchors.topMargin: visible ? Style.space(Skin.on ? 4 : 8) : 0
+              height: visible ? Style.space(Skin.on ? 26 : 38) : 0
               spacing: Style.space(6)
 
               TextField {
                 id: unifiedSearchField
+                skinSearch: true
+                rightPadding: Skin.on && root.activeSearchScope.available
+                  ? Skin.px(30) : leftPadding
                 width: searchScopeButton.visible
                   ? Math.max(0, parent.width - searchScopeButton.width
                     - parent.spacing)
@@ -3944,18 +4351,37 @@ Item {
                 }
 
                 PanelToolTip {
-                  visible: unifiedSearchField.hovered
+                  visible: false
                   text: root.activeSearchScope.available
                     ? "Search all of Spotify · Ctrl+F or /\nPress again to search in "
                       + root.activeSearchScope.label
                     : "Search all of Spotify · Ctrl+F or /"
                 }
                 KeyHint { region: "header"; action: "search"; sequences: ["/", "Ctrl+F"] }
+
+                // The scope button below, small enough to sit inside the field.
+                Button {
+                  visible: Skin.on && root.activeSearchScope.available
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(3)
+                  anchors.verticalCenter: parent.verticalCenter
+                  skinKind: "icon"
+                  skinOnList: true
+                  skinLit: !root.searchInContext
+                  iconText: "\ue903"
+                  focusable: false
+                  hasCursor: root.cursorOn("header", "scope")
+                  onHovered: function(on) {
+                    if (on) root.setPanelCursor("header", "scope")
+                  }
+                  tooltipText: searchScopeButton.tooltipText
+                  onClicked: root.toggleSearchScope()
+                }
               }
 
               Button {
                 id: searchScopeButton
-                visible: root.activeSearchScope.available
+                visible: root.activeSearchScope.available && !Skin.on
                 width: visible ? Math.min(parent.width * 0.4,
                   Math.max(parent.width * 0.2, implicitWidth)) : 0
                 height: parent.height
@@ -3988,62 +4414,125 @@ Item {
               }
             }
 
+            // A skin can put a screen behind the pages that are only words (`frames.page`).
+            Loader {
+              active: pageLoader.inset > 0
+              anchors.fill: pageLoader
+              anchors.margins: -pageLoader.inset
+              sourceComponent: Frame { name: "page" }
+            }
             Loader {
               id: pageLoader
+              readonly property real inset: Skin.drawn("page")
+                && ["setup", "devices", "login"].indexOf(root.currentTab) >= 0 ? Skin.px(9) : 0
+              anchors.leftMargin: inset
+              anchors.rightMargin: inset
+              anchors.bottomMargin: inset
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.top: unifiedSearchBar.visible ? unifiedSearchBar.bottom
                 : (statusBanner.visible ? statusBanner.bottom : pageHeader.bottom)
-              anchors.topMargin: Style.space(8)
+              anchors.topMargin: Style.space(Skin.on ? 6 : 8) + inset
               anchors.bottom: parent.bottom
-              sourceComponent: root.pageComponent()
+              sourceComponent: root.winampOn ? null : root.pageComponent()
+              opacity: channelZoom.strength
+              transform: Skin.springy ? pageZoom : []
+              Scale {
+                id: pageZoom
+                origin.x: channelZoom.fromX
+                origin.y: channelZoom.fromY
+                xScale: channelZoom.size
+                yScale: channelZoom.size
+              }
             }
           }
         }
 
         PanelSeparator {
           id: footerSeparator
-          visible: root.currentTab !== "login"
+          visible: root.currentTab !== "login" && !Skin.on
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: playerFooter.top
-          anchors.bottomMargin: Style.space(10)
+          anchors.leftMargin: stage.edge
+          anchors.rightMargin: stage.edge
+          anchors.bottomMargin: Skin.on ? Skin.px(Math.max(0, 8 - playerFooter.nowBottom)) : Style.space(10)
           foreground: root.foreground
         }
 
         BorderSurface {
           id: playerFooter
+          readonly property int nowBottom: Skin.on && Skin.frame("now").bottom !== undefined
+            ? Skin.frame("now").bottom : 8
           visible: root.currentTab !== "login"
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: parent.bottom
-          height: visible ? Style.space(root.compactHeight ? 88 : 104) : 0
+          anchors.leftMargin: Skin.on ? Skin.px(11) : stage.edge
+          anchors.rightMargin: Skin.on ? Skin.px(12) : stage.edge
+          anchors.bottomMargin: Skin.on ? Skin.px(nowBottom) : stage.edge
+          skin: "now"
+          height: visible ? Style.space(Skin.on ? 95 : root.compactHeight ? 88 : 104) : 0
           radius: Style.cornerRadius
           color: Style.normalFillFor(root.foreground, root.accent)
           borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
 
+          // The keys can stand in a bay sunk in the metal (`frames.bay`).
+          Loader {
+            active: Skin.drawn("bay") && !!Skin.bank
+            readonly property real edge: active ? Skin.px(Skin.bank.pad) : 0
+            x: playerRow.x + transport.x + transportKeys.x - edge
+            y: playerRow.y + transport.y + transportKeys.y
+            width: transportKeys.width + 2 * edge
+            height: transportKeys.height
+            sourceComponent: Frame { name: "bay" }
+          }
           Row {
             id: playerRow
             anchors.fill: parent
             anchors.margins: Style.space(10)
+            anchors.leftMargin: Style.space(Skin.on && !root.extraNarrowWidth ? 15 : 10)
+            anchors.rightMargin: Style.space(Skin.on && !root.extraNarrowWidth ? 15 : 10)
             spacing: Style.space(root.extraNarrowWidth ? 6 : 12)
+            // Keep left and right footer wings symmetric so transport & seek stay centered at every width.
+            readonly property real sideWidth: root.extraNarrowWidth ? 0
+              : fit > 0 ? Math.max(sideMinimum, Math.min(Style.space(220), playerRow.width * 0.25))
+              : Math.min(sideMinimum, (playerRow.width - spacing * 2
+                - Style.space(Skin.on ? 92 : 102)) / 2)
+            readonly property real sideMinimum: Style.space(148)
+            // What fits between the wings: 2 every control, 1 all but Lyrics, 0 only previous,
+            // play and next. The hidden ones keep their shortcuts. The numbers are the row's own width.
+            readonly property int fit: root.extraNarrowWidth ? 0
+              : Api.footerFit(playerRow.width - sideMinimum * 2 - spacing * 2,
+                Style.space(Skin.bank && Skin.bank.room ? Skin.bank.room[0] : Skin.on ? 258 : 242), Style.space(Skin.bank && Skin.bank.room ? Skin.bank.room[1] : Skin.on ? 192 : 172))
 
             Item {
               id: nowPlaying
               width: root.extraNarrowWidth
                 ? Math.max(Style.space(80), playerRow.width - transport.width
                   - playerRow.spacing)
-                : Math.max(Style.space(170), Math.min(Style.space(240),
-                  playerRow.width * 0.29))
+                : playerRow.sideWidth
               height: parent.height
               readonly property real metadataSpacing: Style.space(9)
               readonly property bool artworkVisible: !root.service
                 || root.service.artworkEnabled
 
+              // A screen behind the cover and the names (`frames.lcd`).
+              Loader {
+                active: Skin.drawn("lcd")
+                anchors.fill: parent
+                anchors.leftMargin: -Skin.px(6)
+                anchors.rightMargin: -Skin.px(4)
+                anchors.topMargin: Skin.px(Skin.frame("lcd").trim || 2)
+                anchors.bottomMargin: Skin.px(Skin.frame("lcd").trim || 2)
+                sourceComponent: Frame { name: "lcd" }
+              }
+
               BorderSurface {
                 id: nowPlayingArtwork
+                skin: "art"
                 width: nowPlaying.artworkVisible ? Math.min(parent.height,
-                  Style.space(root.extraNarrowWidth ? 52 : 68)) : 0
+                  Style.space(Skin.drawn("lcd") && Skin.frame("lcd").cover || (root.extraNarrowWidth ? 52 : Skin.on ? 60 : 68))) : 0
                 height: width
                 visible: nowPlaying.artworkVisible
                 anchors.left: parent.left
@@ -4055,7 +4544,7 @@ Item {
                 RetryImage {
                   id: playerArtworkImage
                   anchors.fill: parent
-                  anchors.margins: Style.space(2)
+                  anchors.margins: Skin.on ? 0 : Style.space(2)
                   requestedSource: root.service && root.service.artworkEnabled
                     ? Api.idleMediaText(root.service.artUrl,
                       root.service.lastPlayedItem, "imageUrl", "")
@@ -4065,12 +4554,23 @@ Item {
                   fillMode: Image.PreserveAspectFit
                   asynchronous: true
                   cache: true
-                  visible: status === Image.Ready
+                  visible: status === Image.Ready && !Skin.discs
+                }
+                Loader {
+                  objectName: "player-disc"
+                  anchors.fill: parent
+                  active: Skin.discs
+                  sourceComponent: DiscArt {
+                    picture: playerArtworkImage
+                    spins: root.opened
+                    playing: !!root.service && root.service.playing
+                    keepPrevious: true
+                  }
                 }
 
                 Text {
                   anchors.centerIn: parent
-                  visible: playerArtworkImage.status !== Image.Ready
+                  visible: playerArtworkImage.status !== Image.Ready && !Skin.discs
                   text: "󰎈"
                   color: root.muted
                   font.family: root.fontFamily
@@ -4085,13 +4585,15 @@ Item {
                   ? nowPlaying.metadataSpacing : 0
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(3)
+                spacing: Style.space(Skin.on ? 4 : 3)
 
                 Row {
                   width: parent.width
+                  height: Skin.on ? Skin.px(16) : implicitHeight
                   spacing: Style.space(3)
 
                   Text {
+                    id: currentTitleText
                     width: Math.max(20, parent.width
                       - (nowPlayingActions.visible
                         ? nowPlayingActions.width + parent.spacing : 0))
@@ -4110,7 +4612,7 @@ Item {
 
                   Row {
                     id: nowPlayingActions
-                    visible: !root.extraNarrowWidth && (currentTrackLikeButton.visible
+                    visible: playerRow.fit > 0 && (currentTrackLikeButton.visible
                       || currentTrackMoreButton.visible
                     )
                     spacing: Style.space(1)
@@ -4118,6 +4620,8 @@ Item {
 
                     Button {
                       id: currentTrackLikeButton
+                      skinKind: "heart"
+                      skinLit: root.service && root.service.currentTrackSaved
                       objectName: "current-track-like"
                       visible: root.service && !!root.service.currentTrackItem
                       iconText: root.service && root.service.currentTrackSaved
@@ -4135,8 +4639,7 @@ Item {
                           : (root.service && root.service.currentTrackSaved
                             ? "Remove like" : "Like this song"))
                       hasCursor: root.cursorOn("footer", "like")
-                      onClicked: if (root.service)
-                        root.service.toggleCurrentTrackSaved()
+                      onClicked: root.likeCurrentTrack()
                       onHovered: function(on) {
                         if (on) root.setPanelCursor("footer", "like")
                       }
@@ -4181,7 +4684,7 @@ Item {
                       root.setPanelCursor("footer", "artist")
                   }
                   PanelToolTip {
-                    visible: currentArtistHover.hovered
+                    visible: false
                     text: root.shortcutHint("Open artist", "Ctrl+Shift+A")
                   }
 
@@ -4200,11 +4703,13 @@ Item {
                       && root.service.currentArtistContextAvailable
                       && artists.length === 0
                     color: root.service && root.service.artist
-                      && root.service.currentArtistContextAvailable ? root.accent
+                      && root.service.currentArtistContextAvailable
+                      ? (Skin.on ? root.foreground : root.accent)
                       : root.muted
                     accent: root.accent
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
+                    renderType: currentTitleText.renderType
                     onArtistRequested: function(item) { root.openItem(item) }
                     onFallbackRequested: root.openCurrentArtist()
                   }
@@ -4232,7 +4737,7 @@ Item {
                       root.setPanelCursor("footer", "album")
                   }
                   PanelToolTip {
-                    visible: currentAlbumHover.hovered
+                    visible: false
                     text: root.shortcutHint("Open album", "Ctrl+Shift+B")
                   }
 
@@ -4245,10 +4750,11 @@ Item {
                     artists: []
                     fallbackText: root.service ? root.service.album : ""
                     fallbackClickable: visible
-                    color: root.accent
+                    color: Skin.on ? root.muted : root.accent
                     accent: root.accent
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
+                    renderType: currentTitleText.renderType
                     onFallbackRequested: root.openCurrentAlbum()
                   }
 
@@ -4275,18 +4781,31 @@ Item {
               width: root.extraNarrowWidth
                 ? Math.max(Style.space(88), Math.min(Style.space(108),
                   parent.width * 0.42))
-                : Math.max(120, parent.width - nowPlaying.width
+                : Math.max(80, parent.width - nowPlaying.width
                   - outputControls.width - parent.spacing * 2)
               anchors.verticalCenter: parent.verticalCenter
-              spacing: Style.space(1)
+              // The seek bar is slimmer than its row, so a bank of keys can sit a little lower (`drop`) and further from it (`lead`).
+              anchors.verticalCenterOffset: Skin.bank ? Skin.px(Skin.bank.drop || 0) : 0
+              spacing: Skin.bank ? Skin.px(Skin.bank.lead || 1) : Style.space(1)
 
               Row {
+                id: transportKeys
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: Style.space(3)
+                topPadding: Skin.bank ? Skin.px(Skin.bank.pad) : 0
+                bottomPadding: topPadding
+                spacing: Skin.bank ? Skin.px(Skin.bank.gap) : Style.space(Skin.on ? (playerRow.fit > 0 ? 9 : 2) : 3)
+
+                // Mirror the Lyrics button on the right so Play sits dead-center over the seek bar.
+                Item {
+                  visible: playerRow.fit > 1 && !Skin.bank
+                  width: footerLyricsButton.width
+                  height: 1
+                }
 
                 TransportButton {
-                  visible: !root.extraNarrowWidth
+                  visible: playerRow.fit > 0
                   glyphText: "󰒟"
+                  anchors.verticalCenter: parent.verticalCenter
                   foreground: root.foreground
                   selected: root.service && root.service.shuffle
                   hasCursor: root.cursorOn("footer", "shuffle")
@@ -4298,8 +4817,11 @@ Item {
                   }
                   KeyHint { region: "footer"; action: "shuffle"; sequences: ["Ctrl+S"] }
                 }
+                Item { visible: Skin.on && playerRow.fit > 0; width: Skin.bank ? Skin.px(Skin.bank.part) : Skin.u; height: 1 }
                 TransportButton {
                   glyphText: "󰒮"
+                  skinKind: "cap"
+                  anchors.verticalCenter: parent.verticalCenter
                   foreground: root.foreground
                   hasCursor: root.cursorOn("footer", "previous")
                   tooltipText: root.shortcutHint("Previous", "Ctrl+Left")
@@ -4311,17 +4833,19 @@ Item {
                   KeyHint { region: "footer"; action: "previous"; sequences: ["Ctrl+Left"] }
                 }
                 TransportButton {
-                  glyphText: root.service && root.service.playing ? "󰏤" : "󰐊"
+                  id: playButton
+                  skinKind: "go"
+                  glyphText: root.shownPlaying ? "󰏤" : "󰐊"
                   glyphSize: Style.font.iconLarge
                   foreground: root.foreground
-                  selected: root.service && root.service.playing
+                  selected: root.shownPlaying
                   hasCursor: root.cursorOn("footer", "play")
                   tooltipText: root.shortcutHint(
                     root.service && root.service.playing ? "Pause"
                       : (root.service && root.service.canResumeLastPlayed
                         ? "Resume last played" : "Play"), "Space")
                   enabled: root.service && root.service.playbackStartable
-                  onClicked: if (root.service) root.service.togglePlayback()
+                  onClicked: root.togglePlayback()
                   onHovered: function(on) {
                     if (on) root.setPanelCursor("footer", "play")
                   }
@@ -4329,6 +4853,8 @@ Item {
                 }
                 TransportButton {
                   glyphText: "󰒭"
+                  skinKind: "cap"
+                  anchors.verticalCenter: parent.verticalCenter
                   foreground: root.foreground
                   hasCursor: root.cursorOn("footer", "next")
                   tooltipText: root.shortcutHint("Next", "Ctrl+Right")
@@ -4339,8 +4865,10 @@ Item {
                   }
                   KeyHint { region: "footer"; action: "next"; sequences: ["Ctrl+Right"] }
                 }
+                Item { visible: Skin.on && playerRow.fit > 0; width: Skin.bank ? Skin.px(Skin.bank.part) : Skin.u; height: 1 }
                 TransportButton {
-                  visible: !root.extraNarrowWidth
+                  visible: playerRow.fit > 0
+                  anchors.verticalCenter: parent.verticalCenter
                   glyphText: root.service && root.service.repeatMode === "track" ? "󰑘" : "󰑖"
                   foreground: root.foreground
                   selected: root.service && root.service.repeatMode !== "off"
@@ -4356,8 +4884,10 @@ Item {
                   KeyHint { region: "footer"; action: "repeat"; sequences: ["Ctrl+R"] }
                 }
                 TransportButton {
-                  visible: !root.extraNarrowWidth
+                  id: footerLyricsButton
+                  visible: playerRow.fit > 1
                   glyphText: "󰎈"
+                  anchors.verticalCenter: parent.verticalCenter
                   foreground: root.foreground
                   hasCursor: root.cursorOn("footer", "lyrics")
                   tooltipText: root.shortcutHint("Open lyrics in Omasing",
@@ -4379,7 +4909,7 @@ Item {
                   id: positionFooterTime
                   anchors.verticalCenter: parent.verticalCenter
                   text: Api.millisecondsToClock((root.service ? root.service.positionSeconds : 0) * 1000)
-                  color: root.muted
+                  color: Skin.tone("titleDim", root.muted)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                 }
@@ -4414,7 +4944,7 @@ Item {
 
                   HoverHandler { id: positionSliderHover }
                   PanelToolTip {
-                    visible: positionSliderHover.hovered
+                    visible: false
                     text: "Seek 10 seconds · Shift+Left / Shift+Right"
                   }
                   KeyHint {
@@ -4431,7 +4961,7 @@ Item {
                   id: durationFooterTime
                   anchors.verticalCenter: parent.verticalCenter
                   text: Api.millisecondsToClock((root.service ? root.service.lengthSeconds : 0) * 1000)
-                  color: root.muted
+                  color: Skin.tone("titleDim", root.muted)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                 }
@@ -4441,9 +4971,7 @@ Item {
             Column {
               id: outputControls
               visible: !root.extraNarrowWidth
-              width: visible
-                ? Math.max(Style.space(128), Math.min(Style.space(170),
-                  playerRow.width * 0.22)) : 0
+              width: visible ? playerRow.sideWidth : 0
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(3)
 
@@ -4452,6 +4980,11 @@ Item {
                 spacing: Style.space(5)
 
                 Button {
+                  id: devicesButton
+                  skinIcon: "\ue908"
+                  skinToggle: true
+                  width: Skin.bank ? Skin.px(Skin.bank.size) : implicitWidth
+                  height: Skin.bank ? Skin.px(Skin.bank.size) : implicitHeight
                   iconText: "󰋋"
                   foreground: root.foreground
                   hasCursor: root.cursorOn("footer", "devices")
@@ -4464,6 +4997,11 @@ Item {
                 }
 
                 Button {
+                  id: sleepButton
+                  skinIcon: "\ue907"
+                  skinToggle: true
+                  width: Skin.bank ? Skin.px(Skin.bank.size) : implicitWidth
+                  height: Skin.bank ? Skin.px(Skin.bank.size) : implicitHeight
                   iconText: "󰔛"
                   foreground: root.foreground
                   selected: root.service && root.service.sleepActive
@@ -4477,7 +5015,7 @@ Item {
                 }
 
                 CursorSurface {
-                  width: Math.max(35, parent.width - Style.space(74))
+                  width: Math.max(35, parent.width - devicesButton.width - sleepButton.width - parent.spacing * 2)
                   height: volumeSlider.implicitHeight
                   anchors.verticalCenter: parent.verticalCenter
                   hasCursor: root.cursorOn("footer", "volume")
@@ -4489,6 +5027,7 @@ Item {
                 PlaybackSlider {
                   id: volumeSlider
                   anchors.fill: parent
+                  anchors.leftMargin: Skin.on ? Skin.px(Skin.bank ? 6 : 26) : 0
                   enabled: root.service && root.service.volumeSupported
                   bar: root.panelBar
                   minimum: 0
@@ -4498,6 +5037,12 @@ Item {
                   sourcePending: root.service && root.service.volumePending
                   contextKey: root.service ? root.service.volumeDeviceKey : ""
                   liveCommit: true
+                  level: true
+                  property real seen: 0
+                  onShownProgressChanged: {
+                    if (dragging || awaitingFeedback) moves.tide(seen)
+                    seen = shownProgress
+                  }
                   onCommitted: function(value, live) {
                     root.setPanelVolume(value, live)
                   }
@@ -4505,7 +5050,7 @@ Item {
 
                   HoverHandler { id: volumeSliderHover }
                   PanelToolTip {
-                    visible: volumeSliderHover.hovered
+                    visible: false
                     text: "Volume · Ctrl+Up / Ctrl+Down · M to mute"
                   }
                   KeyHint {
@@ -4520,21 +5065,121 @@ Item {
               }
 
               Text {
-                width: parent.width
-                visible: root.service && root.service.playbackDeviceName !== ""
-                text: root.service
+                // An emblem in the corner keeps its place (`frames.readout.badge`).
+                width: parent.width - (readings.badged ? readings.badgeRoom : 0)
+                // Over a strip of readings the line keeps its place, so nothing moves when a device comes or goes.
+                visible: root.service && (root.service.playbackDeviceName !== "" || Skin.drawn("readout"))
+                text: root.service && root.service.playbackDeviceName !== ""
                   ? ((root.service.playing ? "Playing on " : "Connected to ")
                     + root.service.playbackDeviceName)
                   : ""
-                color: root.muted
+                color: Skin.tone("titleDim", root.muted)
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 elide: Text.ElideRight
               }
+              // A strip of painted readings under the controls (`frames.readout`).
+              Loader {
+                id: readings
+                readonly property var spec: Skin.drawn("readout") ? Skin.frame("readout") : ({})
+                readonly property real badgeRoom: (spec.badge ? spec.badge[1] + 1 : 0) * Skin.artUnit
+                readonly property bool badged: Skin.crisp && !!spec.badge && width >= spec.wide * Skin.artUnit + badgeRoom
+                active: Skin.drawn("readout")
+                visible: active
+                width: parent.width
+                height: active ? Skin.crisp ? spec.high * Skin.artUnit : Skin.px(spec.high) : 0
+                sourceComponent: Item {
+                  Frame { visible: !Skin.crisp; anchors.fill: parent; name: "readout" }
+                  // A pixel skin's strip keeps its size; the emblem and one more word stand beside it where there is room.
+                  PixelArt {
+                    id: strip
+                    visible: Skin.crisp
+                    source: visible ? Skin.modeArt(readings.spec.art) : ""
+                  }
+                  PixelArt {
+                    visible: strip.visible && !!readings.spec.more && parent.width >= (readings.spec.wide + readings.spec.more[1] + 1) * Skin.artUnit + readings.badgeRoom
+                    source: visible ? Skin.modeArt(readings.spec.more[0]) : ""
+                    x: strip.width + Skin.artUnit
+                  }
+                  PixelArt {
+                    visible: readings.badged
+                    source: visible ? Skin.modeArt(readings.spec.badge[0]) : ""
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                  }
+                }
+              }
             }
           }
         }
+
+        // Inside the stage, so a look change photographs it and plays over it.
+        Button {
+          id: undoButton
+          visible: Skin.on && removals.count > 0 && root.currentTab === "playlists"
+          skinKind: "go"
+          text: "UNDO" + (removals.count > 1 ? " " + removals.count : "")
+          tooltipText: "Put back what you just removed"
+          width: Style.space(removals.count > 1 ? 84 : 68)
+          height: Style.space(32)
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(34)
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: playerFooter.height + Style.space(33)
+          onClicked: root.undoRemove()
+        }
       }
+
+      MoveLayer {
+        id: moves
+        anchors.fill: parent
+        shown: window.visible
+        stage: stage
+        place: root.movePlace
+      }
+    }
+
+    Loader {
+      id: winampRack
+      anchors.fill: parent
+      active: root.winampOn && !root.winampFloating
+      focus: active
+      // Clear, not hidden: it lays itself out and takes keys while the window finds its size.
+      opacity: reveal.revealed ? 1 : 0
+      sourceComponent: WinampRack { model: winamp }
+      onLoaded: item.forceActiveFocus()
+      HoverHandler { id: winampRackHover }
+    }
+  }
+
+  IpcHandler {
+    target: "quickshell.spotify.winamp"
+    function toggleFloat(cx: real, cy: real): string {
+      if (!root.opened || !root.winampOn) return "pass"
+      if (root.winampFloating) {
+        var ov = winampWindows.item
+        if (!ov) return "pass"
+        if (ov.hovered || ov.hits(cx, cy)) {
+          Skin.setWinamp({ winampMode: "tiled" })
+          return "tiled"
+        }
+        return "pass"
+      }
+      if (window.active || winampRackHover.hovered) {
+        Skin.setWinamp({ winampMode: "floating" })
+        return "floating"
+      }
+      return "pass"
+    }
+  }
+
+  LazyLoader {
+    id: winampWindows
+    active: root.winampFloating
+    component: WinampFloatingOverlay {
+      model: winamp
+      shown: root.opened
+      barSide: root.shell && root.shell.barConfig && root.shell.barConfig.position || "top"
     }
   }
 
@@ -4596,6 +5241,8 @@ Item {
         }
 
         MediaCollection {
+          moveLayer: moves
+          alignTarget: playButton
           width: parent.width
           height: Math.max(40, parent.height - homeTypes.height - parent.spacing)
           service: root.service
@@ -4636,6 +5283,8 @@ Item {
 
     Item {
       MediaCollection {
+        moveLayer: moves
+        alignTarget: playButton
         anchors.fill: parent
         service: root.service
         sourceItems: root.service ? root.service.discoverPlaylists : []
@@ -4728,6 +5377,7 @@ Item {
 
         BorderSurface {
           id: detailHero
+          skin: "menu"
           width: parent.width
           height: visible ? Style.space(132) : 0
           visible: !detailRoot.searchActive
@@ -4737,11 +5387,16 @@ Item {
 
           Row {
             anchors.fill: parent
-            anchors.margins: Style.space(10)
+            anchors.margins: Style.space(Skin.on ? 14 : 10)
             spacing: Style.space(12)
 
             BorderSurface {
               id: detailArtworkSurface
+              // People are not on discs.
+              readonly property bool disc: Skin.discs && !!root.service && !!root.service.detailItem
+                && root.service.detailItem.type !== "artist"
+              square: skin === "art" && !disc
+              skin: "art"
               width: visible ? parent.height : 0
               height: width
               visible: root.artworkVisible
@@ -4760,11 +5415,16 @@ Item {
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
                 cache: false
-                visible: status === Image.Ready
+                visible: status === Image.Ready && !detailArtworkSurface.disc
+              }
+              Loader {
+                anchors.fill: parent
+                active: detailArtworkSurface.disc
+                sourceComponent: DiscArt { picture: detailArtwork }
               }
               Text {
                 anchors.centerIn: parent
-                visible: detailArtwork.status !== Image.Ready
+                visible: detailArtwork.status !== Image.Ready && !detailArtworkSurface.disc
                 text: ""
                 color: root.service && root.service.detailItem
                   ? root.muted
@@ -4825,6 +5485,7 @@ Item {
               spacing: Style.space(4)
 
               Button {
+                skinKind: "go"
                 text: "Play"
                 iconText: "󰐊"
                 foreground: root.foreground
@@ -4932,6 +5593,7 @@ Item {
               }
 
               MediaCollection {
+                moveLayer: moves
                 width: parent.width
                 height: Math.max(30, parent.height - artistAlbumsHeading.height
                   - parent.spacing)
@@ -4976,6 +5638,7 @@ Item {
               }
 
               MediaCollection {
+                moveLayer: moves
                 width: parent.width
                 height: Math.max(30, parent.height - artistSongsHeading.height
                   - artistThisIsRow.height - parent.spacing
@@ -5229,6 +5892,7 @@ Item {
 
               Button {
                 anchors.centerIn: parent
+                skinQuiet: true
                 text: searchMoreRow.rowData && searchMoreRow.rowData.loading
                   ? "Loading…" : "Load more"
                 foreground: root.foreground
@@ -5242,6 +5906,8 @@ Item {
         }
 
         MediaCollection {
+          moveLayer: moves
+          alignTarget: playButton
           id: detailCollection
           width: parent.width
           height: Math.max(40, parent.height - detailHero.height - detailNotice.height
@@ -5363,7 +6029,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: root.searchCooldownSeconds > 0 && root.service
               ? root.service.searchProgressText(root.searchClock) : searchRoot.errorText
-            color: Theme.Color.urgent
+            color: Skin.tone("titleBad", Theme.Color.urgent)
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
@@ -5392,13 +6058,14 @@ Item {
             width: parent.width
 
             Text {
+              id: recentLabel
               text: "RECENT SEARCHES"
               color: root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               font.bold: true
             }
-            Item { width: Math.max(0, parent.width - clearHistory.width - Style.space(120)); height: 1 }
+            Item { width: Math.max(0, parent.width - clearHistory.width - (Skin.on ? recentLabel.width : Style.space(120))); height: 1 }
             Button {
               id: clearHistory
               text: "Clear"
@@ -5440,6 +6107,8 @@ Item {
         }
 
         MediaCollection {
+          moveLayer: moves
+          alignTarget: playButton
           id: resultsView
           width: parent.width
           height: Math.max(40, parent.height - searchTypes.height
@@ -5523,6 +6192,8 @@ Item {
         }
 
         MediaCollection {
+          moveLayer: moves
+          alignTarget: playButton
           id: libraryCollection
           width: parent.width
           height: Math.max(40, parent.height - libraryTypes.height - parent.spacing)
@@ -5571,7 +6242,7 @@ Item {
     Item {
       Column {
         anchors.fill: parent
-        spacing: Style.space(6)
+        spacing: Style.space(Skin.on ? 0 : 6)
 
         Column {
           id: selectedPlaylistHeader
@@ -5602,7 +6273,10 @@ Item {
           Button {
             visible: root.compactWidth && root.service
               && root.service.playlistsNext !== ""
-            width: parent.width
+            // A skin with a quiet key gives it its own width in the middle.
+            skinQuiet: true
+            width: skinHushed ? Math.min(parent.width, implicitWidth) : parent.width
+            x: skinHushed ? Math.round((parent.width - width) / 2 / Skin.u) * Skin.u : 0
             text: root.service && root.service.playlistsLoading
               ? "Loading more playlists…" : "Load more playlists"
             iconText: "󰑐"
@@ -5613,27 +6287,34 @@ Item {
 
           Row {
             width: parent.width
+            height: Skin.on ? Skin.px(34) : implicitHeight
             spacing: Style.space(4)
 
             Text {
+              skinShadow: Skin.on ? Skin.p.shadow : ""
+              skinShadowSize: 2
               width: Math.max(40, parent.width
                 - (playPlaylist.visible ? playPlaylist.width + parent.spacing : 0)
                 - (playlistMoreActions.visible
                   ? playlistMoreActions.width + parent.spacing : 0))
               text: root.service && root.service.selectedPlaylist
                 ? root.service.selectedPlaylist.name : "Select a playlist"
-              color: root.foreground
+              color: Skin.tone("titleInk", root.foreground)
               font.family: root.fontFamily
-              font.pixelSize: Style.font.subtitle
-              font.bold: true
+              font.pixelSize: Skin.on ? Style.font.displayLarge : Style.font.subtitle
+              font.bold: !Skin.on || Skin.crisp
+              anchors.verticalCenter: Skin.crisp ? parent.verticalCenter : undefined
               elide: Text.ElideRight
             }
 
             Button {
               id: playPlaylist
+              skinKind: "go"
+              width: Skin.on ? Skin.px(Skin.crisp ? 82 : 112) : implicitWidth
+              anchors.verticalCenter: Skin.crisp ? parent.verticalCenter : undefined
               visible: root.service && root.service.selectedPlaylist
               iconText: "󰐊"
-              text: "Play"
+              text: Skin.on ? "PLAY" : "Play"
               foreground: root.foreground
               selected: true
               enabled: !playlistItemsCollection.playbackUsesVisibleOrder
@@ -5643,7 +6324,10 @@ Item {
                 ? Api.visibleOrderPlaybackMessage(
                   playlistItemsCollection.visibleItems.filter(row => !!row.uri).length)
                 : "Play this playlist in its original order"
-              onClicked: root.playSelectedPlaylist()
+              onClicked: {
+                root.playSelectedPlaylist()
+                moves.pulse(playPlaylist, true)
+              }
               onHovered: function(on) {
                 if (on) root.setPanelCursor("page", "playlist-play")
               }
@@ -5652,6 +6336,10 @@ Item {
 
             Button {
               id: playlistMoreActions
+              skinKind: "key"
+              width: Skin.on ? Skin.px(26) : implicitWidth
+              height: Skin.on ? Skin.px(Skin.pack && Skin.pack.goHigh || 32) : implicitHeight
+              anchors.verticalCenter: Skin.crisp ? parent.verticalCenter : undefined
               visible: root.service && root.service.selectedPlaylist
               iconText: "󰇙"
               foreground: root.foreground
@@ -5691,6 +6379,8 @@ Item {
         }
 
         MediaCollection {
+          moveLayer: moves
+          alignTarget: playButton
           id: playlistItemsCollection
           width: parent.width
           height: Math.max(40, parent.height - selectedPlaylistHeader.height - parent.spacing)
@@ -5707,6 +6397,13 @@ Item {
           browseContexts: false
           allowReorder: root.service && root.service.selectedPlaylist
             && root.service.playlistOwned(root.service.selectedPlaylist)
+            && !removals.waiting.length
+          allowRemove: Skin.on && root.service
+            && root.service.playlistEditable(root.service.selectedPlaylist)
+          excluded: Skin.on ? removals.hides : null
+          onRemoveRequested: function(item) {
+            removals.add(item, root.service.selectedPlaylist)
+          }
           reorderBusy: root.service && root.service.playlistActionBusy
           loading: root.service && root.service.playlistItemsLoading
           hasMore: root.service && root.service.playlistItemsNext !== ""
@@ -5766,6 +6463,9 @@ Item {
           width: parent.width
 
           Text {
+            id: queueTitle
+            // A skin says this in the list's own head bar.
+            opacity: Skin.on ? 0 : 1
             text: "UP NEXT"
             color: root.foreground
             font.family: root.fontFamily
@@ -5773,7 +6473,11 @@ Item {
             font.bold: true
           }
 
-          Item { width: Math.max(0, parent.width - queueRefresh.width - Style.space(80)); height: 1 }
+          Item {
+            width: Math.max(0, parent.width - queueRefresh.width
+              - (Skin.on ? queueTitle.width : Style.space(80)))
+            height: 1
+          }
 
           Button {
             id: queueRefresh
@@ -5785,11 +6489,21 @@ Item {
           }
         }
 
+        BorderSurface {
+          skin: "list"
+          skinBar: Skin.on ? Skin.px(19) : 0
+          skinTitle: "UP NEXT"
+          color: "transparent"
+          borderSpec: Border.none()
+          width: parent.width
+          height: Math.max(60, parent.height - Style.space(Skin.on ? 34 : 44))
+
         ListView {
           id: queueList
           objectName: "page-list"
-          width: parent.width
-          height: Math.max(60, parent.height - Style.space(44))
+          anchors.fill: parent
+          anchors.margins: Skin.on ? Skin.px(9) : 0
+          anchors.topMargin: Skin.on ? Skin.px(30) : 0
           model: queueRoot.visibleItems
           clip: true
           spacing: Style.space(3)
@@ -5874,6 +6588,7 @@ Item {
               }
             }
           }
+        }
         }
       }
     }
@@ -5969,6 +6684,7 @@ Item {
 
             delegate: BorderSurface {
             id: deviceRow
+            skin: modelData.active ? "ok" : "menu"
             required property var modelData
             width: devicesScroll.availableWidth
             implicitHeight: Style.space(58)
@@ -5992,7 +6708,7 @@ Item {
 
             Row {
               anchors.fill: parent
-              anchors.margins: Style.space(9)
+              anchors.margins: Style.space(Skin.on ? 13 : 9)
               spacing: Style.space(10)
 
               Text {
@@ -6104,7 +6820,7 @@ Item {
             Text {
               width: parent.width
               horizontalAlignment: Text.AlignHCenter
-              text: "Omarchy Spotify"
+              text: "omAmp"
               color: root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.title
@@ -6311,7 +7027,7 @@ Item {
           Text {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            text: "Your password is entered only on Spotify's own page. Omarchy Spotify never sees it."
+            text: "Your password is entered only on Spotify's own page. omAmp never sees it."
             color: root.muted
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -6364,8 +7080,9 @@ Item {
             }
 
             BorderSurface {
+              skin: root.fullyConnected ? "ok" : "warn"
               width: parent.width
-              implicitHeight: accountStatus.implicitHeight + Style.space(16)
+              implicitHeight: accountStatus.implicitHeight + Style.space(Skin.on ? 24 : 16)
               color: Style.normalFillFor(root.foreground, root.accent)
               borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
               radius: Style.cornerRadius
@@ -6373,7 +7090,7 @@ Item {
               Text {
                 id: accountStatus
                 anchors.fill: parent
-                anchors.margins: Style.space(8)
+                anchors.margins: Style.space(Skin.on ? 12 : 8)
                 text: !root.service ? "Spotify is unavailable"
                   : (root.service.loginBusy ? root.service.loginProgress + "…"
                   : (root.fullyConnected ? "Connected and ready to play"
@@ -6466,8 +7183,9 @@ Item {
             }
 
             BorderSurface {
+              skin: root.fullyConnected ? "ok" : "warn"
               width: parent.width
-              implicitHeight: engineStatus.implicitHeight + Style.space(16)
+              implicitHeight: engineStatus.implicitHeight + Style.space(Skin.on ? 24 : 16)
               color: Style.normalFillFor(root.foreground, root.accent)
               borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
               radius: Style.cornerRadius
@@ -6475,7 +7193,7 @@ Item {
               Text {
                 id: engineStatus
                 anchors.fill: parent
-                anchors.margins: Style.space(8)
+                anchors.margins: Style.space(Skin.on ? 12 : 8)
                 text: root.playbackStatusText()
                 color: root.foreground
                 font.family: root.fontFamily
@@ -6516,6 +7234,59 @@ Item {
               font.bold: true
             }
 
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: Skin.envDirectory === "" && Skin.availableSkins.length > 0
+
+              Text {
+                text: "THEMES"
+                color: root.muted
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Flow {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Button {
+                  text: "Default"
+                  foreground: root.foreground
+                  selected: Skin.effectiveSkin === "none"
+                  tooltipText: "Plain Omarchy theme"
+                  onClicked: Skin.selectSkin("none")
+                }
+
+                Repeater {
+                  model: Skin.availableSkins
+                  delegate: Button {
+                    required property var modelData
+                    text: modelData.name
+                    foreground: root.foreground
+                    selected: Skin.effectiveSkin === modelData.slug
+                    tooltipText: "Switch to " + modelData.name
+                    onClicked: Skin.selectSkin(modelData.slug)
+                  }
+                }
+              }
+
+              Row {
+                spacing: Style.space(6)
+                visible: Skin.canToggleMode
+
+                Button {
+                  text: "Look · " + (Skin.night ? "Night" : "Day")
+                  iconText: Skin.night ? "󰖔" : "󰖙"
+                  foreground: root.foreground
+                  selected: Skin.night
+                  tooltipText: Skin.night ? "Switch to Day look" : "Switch to Night look"
+                  onClicked: Skin.toggleMode()
+                }
+              }
+            }
+
             Text {
               text: "SPOTIFY CONNECT"
               color: root.muted
@@ -6542,7 +7313,7 @@ Item {
                 TextField {
                   width: parent.width
                   foreground: root.foreground
-                  placeholderText: "Omarchy Spotify"
+                  placeholderText: "omAmp"
                   text: root.draftDeviceName
                   onTextEdited: root.draftDeviceName = text
                   onEditingFinished: root.persistDraftSettings()
@@ -6949,6 +7720,29 @@ Item {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 wrapMode: Text.WordWrap
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: Skin.on
+
+              Text {
+                text: "MOVES"
+                color: root.muted
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Button {
+                text: "Moves · " + (Skin.calm ? "Calm" : "On")
+                iconText: "\ue906"
+                foreground: root.foreground
+                selected: !Skin.calm
+                tooltipText: Skin.calm ? "Show the moves" : "Keep everything still"
+                onClicked: Skin.setCalm(!Skin.calm)
               }
             }
 

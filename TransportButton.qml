@@ -1,6 +1,7 @@
 import QtQuick
 import qs.Commons
 import qs.Ui
+import "skin"
 
 // Transport glyphs have very different font advances and ink bounds
 // (especially play/pause, shuffle and repeat). Give each one the same hit
@@ -12,8 +13,13 @@ Button {
   property real glyphSize: Style.font.icon
   property real controlSize: Style.space(32)
 
-  width: controlSize
-  height: controlSize
+  skinIcon: glyphText
+  skinToggle: true
+  // Which of a skin's whole key pictures this is, from the sign it would carry.
+  skinPicture: ({ "󰒟": "shuffle", "󰒮": "prev", "󰐊": "play", "󰏤": "pause", "󰒭": "next", "󰑖": "repeat", "󰑘": "repeat1", "󰎈": "lyrics" })[glyphText] || ""
+  readonly property var picture: Skin.keyArt(skinPicture)
+  width: picture ? picture[0] * Skin.artUnit : Skin.bank ? Skin.px(face === "go" ? Skin.bank.play : face === "cap" ? Skin.bank.cap : Skin.bank.toggle) : Skin.on ? Skin.px(face === "go" ? 36 : face === "cap" ? 26 : 24) : controlSize
+  height: picture ? picture[1] * Skin.artUnit : Skin.bank ? Skin.px(Skin.bank.size) : Skin.on ? Skin.px(face === "go" ? Skin.has("orb") ? 36 : 32 : face === "cap" ? 26 : 24) : controlSize
   horizontalPadding: 0
   verticalPadding: 0
 
@@ -32,6 +38,7 @@ Button {
 
   Text {
     id: glyph
+    visible: !Skin.on
     anchors.centerIn: parent
     anchors.horizontalCenterOffset: implicitWidth / 2
       - (glyphMetrics.tightBoundingRect.x + root.tightGlyphWidth / 2)

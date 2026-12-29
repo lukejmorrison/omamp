@@ -12,6 +12,8 @@ Row {
   property color albumColor: accent
   property string fontFamily: ""
   property real fontPixelSize: 12
+  readonly property alias artistText: artistLinks
+  readonly property alias albumText: albumLink
 
   signal artistRequested(var item)
   signal albumRequested(var item)

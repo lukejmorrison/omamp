@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""Music from the command line: what plays, what you played, and your Spotify playlists.
+
+Play history is read from this computer. Everything about Spotify is asked of the player that is
+running in the Omarchy shell, which does the asking itself; no sign-in is ever seen here."""
+import argparse, concurrent.futures, contextlib, importlib.util, json, os, re, shutil, sqlite3, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def load_history():
+    path = os.path.join(HERE, "oma-history.py")
+    if not os.path.isfile(path):
+        sys.exit("omamp: %s is missing. Install the player's scripts again." % path)
+    spec = importlib.util.spec_from_file_location("oma_history", path)
+    module = importlib.util.module_from_spec(spec)
+    kept, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    spec.loader.exec_module(module)
+    sys.dont_write_bytecode = kept
+    return module
+
+
+history = load_history()
+APP = history.APP_NAME
+TARGET = "itskaitou.omamp.music"
+SHELL_ENV = "OMAMP_SHELL"  # another command to reach the player with, for tests
+
+
+class MusicError(Exception):
+    pass
+
+
+# --- the running player ---------------------------------------------------------------------------
+def call(function, *args):
+    env = dict(os.environ)
+    env.setdefault("OMARCHY_PATH", "/usr/share/omarchy")
+    env.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+    env.setdefault("OMARCHY_SHELL_IPC_TIMEOUT", "8s")
+    command = env.get(SHELL_ENV) or shutil.which("omarchy-shell") or "/usr/bin/omarchy-shell"
+    try:
+        done = subprocess.run([command, TARGET, function, *map(str, args)], capture_output=True, text=True, timeout=20, env=env)
+    except FileNotFoundError:
+        raise MusicError("The Omarchy shell is not on this computer.")
+    except subprocess.TimeoutExpired:
+        raise MusicError("The player did not answer.")
+    said = done.stdout.strip()
+    if done.returncode:
+        problem = done.stderr.strip() or said
+        if "Target not found" in problem or "Function not found" in problem:
+            raise MusicError("The player in this shell is too old for %s, or is off. Restart the shell to load it." % APP)
+        raise MusicError(problem or "The player did not answer.")
+    if said.startswith("error: "):
+        raise MusicError(said[7:])
+    return said
+
+
+def answer(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise MusicError("The player gave an answer that cannot be read.")
+
+
+def status():
+    return answer(call("status"))
+
+
+def api(method, path, query=None, body=None):
+    """One request to Spotify through the player. Never sent twice: a new playlist would be made twice."""
+    job = call("apiStart", method, path, json.dumps(query) if query else "", json.dumps(body) if body else "")
+    if not re.fullmatch(r"[A-Za-z0-9]{1,64}", job):
+        raise MusicError("The player gave an answer that cannot be read.")
+    until, wait = time.monotonic() + 45, 0.05
+    while True:
+        said = answer(call("apiPoll", job))
+        if said.get("done"):
+            if not said.get("ok"):
+                raise MusicError(said.get("error") or "Spotify said no.")
+            return said.get("data") or {}
+        if time.monotonic() > until:
+            raise MusicError("Spotify did not answer in time. Look before you try again: it may have been done.")
+        time.sleep(wait)
+        wait = min(0.4, wait * 1.5)
+
+
+def api_many(requests, max_inflight=10):
+    """Run independent Spotify GET requests concurrently through the player bridge, keeping input order."""
+    if not requests:
+        return []
+    if len(requests) == 1:
+        method, path, query, body = requests[0]
+        return [api(method, path, query, body)]
+    workers = max(1, min(max_inflight, len(requests)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(api, m, p, q, b) for m, p, q, b in requests]
+        return [f.result() for f in futs]
+
+
+# --- tiny sibling cache beside history.db (saved tracks + native 501 flag) --------------------------
+SAVED_TTL = 600
+RECENT_501_TTL = 3600
+
+
+def cache_path(db_arg=None):
+    return os.path.join(os.path.dirname(history.db_path(db_arg)), ".omamp-cache.json")
+
+
+def cache_load(db_arg=None):
+    path = cache_path(db_arg)
+    try:
+        with open(path, encoding="utf-8") as file:
+            data = json.load(file)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def cache_save(db_arg, data):
+    path = cache_path(db_arg)
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        tmp = "%s.tmp.%d.%d" % (path, os.getpid(), time.time_ns())
+        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                json.dump(data, file, ensure_ascii=False)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def saved_tracks(db_arg=None, refresh=False, ttl=SAVED_TTL):
+    """All Liked Songs with added_at, cached locally for 10 min and fetched in parallel on miss."""
+    now = time.time()
+    cache = cache_load(db_arg)
+    saved = cache.get("saved_tracks") or {}
+    if not refresh and isinstance(saved.get("tracks"), list) and now - (saved.get("fetched_at") or 0) < ttl:
+        return saved["tracks"]
+    size = 50
+    first = api("GET", "/me/tracks", {"limit": size, "offset": 0}) or {}
+    raw = list(first.get("items") or [])
+    total = int(first.get("total") or len(raw))
+    if first.get("next") and total > len(raw):
+        offsets = list(range(len(raw), min(total, size * 400), size))
+        more = api_many([("GET", "/me/tracks", {"limit": size, "offset": off}, None) for off in offsets])
+        for page in more:
+            raw.extend((page or {}).get("items") or [])
+    tracks, seen = [], set()
+    for item in raw:
+        row = song(item)
+        if not row or row["track_id"] in seen:
+            continue
+        seen.add(row["track_id"])
+        row["added_at"] = item.get("added_at") or ""
+        tracks.append(row)
+    cache["saved_tracks"] = {"fetched_at": now, "total": len(tracks), "tracks": tracks}
+    cache_save(db_arg, cache)
+    return tracks
+
+
+def pages(path, query=None, limit=0, size=50):
+    out, before = [], None
+    for _ in range(400):
+        page = api("GET", path, dict(query or {}, limit=size, offset=len(out)))
+        items = page.get("items") or []
+        # The same page again would go on for ever.
+        if not items or items == before:
+            break
+        out, before = out + items, items
+        if not page.get("next") or len(out) >= (page.get("total") or float("inf")) or limit and len(out) >= limit:
+            break
+    return out[:limit] if limit else out
+
+
+# --- songs --------------------------------------------------------------------------------------------
+def song(item):
+    """A song of the Web API, short and named as the history names it. None for anything else."""
+    for inner in ("track", "item"):
+        if isinstance(item, dict) and inner in item and not isinstance(item[inner], (str, bool)):
+            item = item[inner]
+    if not isinstance(item, dict) or not item.get("id") or item.get("type", "track") != "track" or item.get("is_local"):
+        return None
+    return {"track_id": item["id"], "uri": item.get("uri") or "spotify:track:" + item["id"], "title": item.get("name") or "",
+            "artist": ", ".join(one.get("name", "") for one in item.get("artists") or []), "album": (item.get("album") or {}).get("name") or "",
+            "duration_ms": item.get("duration_ms") or 0}
+
+
+def songs(items):
+    return [one for one in map(song, items) if one]
+
+
+def track_uri(text):
+    text = str(text).strip()
+    name = history.track_id(text)
+    # A bare id of Spotify is 22 letters and numbers; a word is not one.
+    if not name or not text.startswith(("spotify:", "http")) and len(name) != 22:
+        raise MusicError("Not a song: %r. Give spotify:track:… or a link to a song." % text[:80])
+    return "spotify:track:" + name
+
+
+def playlist_line(item):
+    count = (item.get("items") or item.get("tracks") or {})
+    return {"id": item.get("id"), "uri": item.get("uri"), "name": item.get("name") or "", "tracks": count.get("total") if isinstance(count, dict) else None,
+            "owner": (item.get("owner") or {}).get("display_name") or "", "public": item.get("public"), "description": item.get("description") or ""}
+
+
+def playlists():
+    return [playlist_line(one) for one in pages("/me/playlists") if one]
+
+
+def playlist(text):
+    """A playlist by id, address, link or name."""
+    text = str(text).strip()
+    found = re.fullmatch(r"(?:spotify:playlist:|https?://open\.spotify\.com/(?:intl-[a-z-]+/)?playlist/)([A-Za-z0-9]{1,64})(?:\?.*)?", text)
+    if found:
+        return {"id": found.group(1), "name": ""}
+    mine = playlists()
+    for same in (lambda one: one["id"] == text, lambda one: one["name"] == text, lambda one: one["name"].casefold() == text.casefold(),
+                 lambda one: text and text.casefold() in one["name"].casefold()):
+        hits = [one for one in mine if same(one)]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            raise MusicError("Several playlists fit %r. Use the id: %s" % (text, ", ".join("%s (%s)" % (one["name"], one["id"]) for one in hits[:8])))
+    if re.fullmatch(r"[A-Za-z0-9]{22}", text):
+        return {"id": text, "name": ""}
+    raise MusicError("You have no playlist %r." % text)
+
+
+def playlist_songs(name):
+    return songs(pages("/playlists/%s/items" % name))
+
+
+def add_songs(name, uris):
+    done = 0
+    for at in range(0, len(uris), 100):
+        try:
+            api("POST", "/playlists/%s/items" % name, None, {"uris": uris[at:at + 100]})
+        except MusicError as error:
+            raise MusicError("%d of %d songs were added, then: %s" % (done, len(uris), error))
+        done += len(uris[at:at + 100])
+    return done
+
+
+def read_json(text, what):
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        raise MusicError("%s is not JSON: %s" % (what, error))
+
+
+def song_list(value):
+    """The songs in whatever another command here, or the Web API, printed."""
+    for name in ("tracks", "items", "unheard"):
+        if isinstance(value, dict) and name in value:
+            value = value[name]
+    if not isinstance(value, list):
+        raise MusicError("There is no list of songs in that.")
+    return value
+
+
+def read_songs(text):
+    text = text.strip()
+    if not text:
+        return []
+    if text[0] in "[{":
+        return song_list(read_json(text, "The list"))
+    return text.replace(",", " ").split()
+
+
+def uris_of(items):
+    out = []
+    for item in items:
+        name = history.names(item)[0]
+        if isinstance(item, str):
+            uri = track_uri(item)
+        elif name:
+            uri = "spotify:track:" + name
+        else:
+            raise MusicError("A song in the list has no id: %s" % json.dumps(item, ensure_ascii=False)[:120])
+        if uri not in out:
+            out.append(uri)
+    return out
+
+
+# --- what is printed --------------------------------------------------------------------------------
+def clock(ms):
+    s = int((ms or 0) / 1000)
+    return "%d:%02d:%02d" % (s // 3600, s // 60 % 60, s % 60) if s >= 3600 else "%d:%02d" % (s // 60, s % 60)
+
+
+def name(row):
+    return " - ".join(filter(None, (row.get("artist"), row.get("title")))) or row.get("track_id") or "?"
+
+
+def table(rows, show=lambda row: ""):
+    return "\n".join("%3d. %s  %s" % (at + 1, name(row), show(row)) for at, row in enumerate(rows)) or "  nothing yet"
+
+
+def day(at):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if at else "never"
+
+
+def tally(row):
+    return "[%d plays%s%s]" % (row.get("play_count") or 0, ", %d skips" % row["skip_count"] if row.get("skip_count") else "", ", " + "\u2605" * row["rating"] if row.get("rating") else "")
+
+
+# --- the commands -----------------------------------------------------------------------------------
+def do_status(args, base):
+    now = status()
+    if now.get("trackId"):
+        row = history.track(base(), now["trackId"])
+        now["playCount"], now["rating"] = (row["play_count"], row["rating"]) if row else (0, 0)
+    return now, "%s\n%s\n%s / %s, volume %s, shuffle %s, repeat %s%s" % (
+        "Not connected to Spotify" if not now.get("connected") else "Playing" if now.get("playing") else "Paused", name(now) if now.get("title") else "Nothing playing",
+        clock(1000 * (now.get("positionSeconds") or 0)), clock(1000 * (now.get("lengthSeconds") or 0)), now.get("volume"), "on" if now.get("shuffle") else "off", now.get("repeat"),
+        ", on " + now["device"] if now.get("device") else "")
+
+
+def do_control(args, base):
+    value = getattr(args, "value", "")
+    if args.do == "play" and args.what:
+        if re.match(r"spotify:(album|playlist|artist|show|episode):[A-Za-z0-9]{1,64}$", args.what):
+            uri = args.what
+        else:
+            uri = track_uri(args.what)
+        call("control", "playUri", uri)
+        return {"ok": True, "command": "play", "value": uri}, "Playing " + uri
+    if args.do in ("seek", "volume"):
+        top = 100 if args.do == "volume" else 1000000
+        if not re.fullmatch(r"\d{1,7}(\.\d{1,3})?", value) or float(value) > top:
+            raise MusicError("%s takes %s." % (args.do, "0 to 100" if top == 100 else "seconds from the start"))
+    call("control", args.do, value)
+    return {"ok": True, "command": args.do, "value": value}, "OK"
+
+
+def do_queue(args, base):
+    given = list(args.uri or [])
+    if args.from_stdin:
+        given += read_songs(sys.stdin.read())
+    if not given:
+        if args.from_stdin or args.dry_run:
+            raise MusicError("No songs given to queue.")
+        data = api("GET", "/me/player/queue") or {}
+        now = song(data.get("currently_playing"))
+        upcoming = songs(data.get("queue") or [])
+        note = "Spotify merges manually queued tracks and upcoming playlist/radio tracks into one list; adding via queue cuts in right after the current song."
+        lines = ["Now playing: " + (name(now) if now else "nothing"), "", "Up next"]
+        lines.append(table(upcoming, lambda row: row["uri"]) if upcoming else "  nothing queued")
+        return {"currently_playing": now, "queue": upcoming, "note": note}, "\n".join(lines)
+    uris = uris_of(given)
+    if args.dry_run:
+        return {"dry_run": True, "would_queue": uris}, "Would queue %d songs in order. Nothing was queued." % len(uris)
+    dev_id = ""
+    try:
+        player = api("GET", "/me/player")
+        dev = (player or {}).get("device") or {}
+        if dev.get("is_active") and dev.get("id"):
+            dev_id = str(dev["id"])
+    except MusicError:
+        pass
+    done = 0
+    for uri in uris:
+        q = {"uri": uri}
+        if dev_id:
+            q["device_id"] = dev_id
+        try:
+            api("POST", "/me/player/queue", q)
+        except MusicError as error:
+            raise MusicError("%d of %d songs were queued, then: %s" % (done, len(uris), error))
+        done += 1
+    return {"ok": True, "queued": uris}, "Queued %d songs in order" % len(uris)
+
+
+def read_recent(base, db_arg, limit, refresh=False, local_rows=None):
+    limit = max(1, min(50, limit))
+    now = time.time()
+    cache = cache_load(db_arg)
+    skip_spotify = not refresh and (now - (cache.get("recent_501_at") or 0) < RECENT_501_TTL)
+    if not skip_spotify:
+        try:
+            data = api("GET", "/me/player/recently-played", {"limit": limit})
+            out = []
+            for item in (data or {}).get("items") or []:
+                row = song(item)
+                if not row:
+                    continue
+                row["played_at"] = item.get("played_at") or ""
+                ctx = item.get("context") or {}
+                row["context_uri"] = ctx.get("uri") or ""
+                row["origin"] = "spotify"
+                out.append(row)
+            return {"source": "spotify", "tracks": out}
+        except MusicError as err:
+            if "501" not in str(err) and "unavailable" not in str(err).lower():
+                raise
+            cache["recent_501_at"] = now
+            cache_save(db_arg, cache)
+    # Native Spotify sign-in does not expose /me/player/recently-played (501):
+    # combine local SQLite recently-played history with newest Liked Songs so DJs always have a rich vibe signal.
+    out, seen = [], set()
+    rows_local = history.smart(base(), "recently-played", limit) if local_rows is None else local_rows
+    for row in rows_local:
+        tid = row["track_id"]
+        if tid in seen:
+            continue
+        seen.add(tid)
+        out.append(dict(row, played_at=day(row.get("last_played_at")), origin="local"))
+    if len(out) < limit:
+        saved_cache = cache.get("saved_tracks") or {}
+        if not refresh and isinstance(saved_cache.get("tracks"), list) and now - (saved_cache.get("fetched_at") or 0) < SAVED_TTL:
+            liked = saved_cache["tracks"]
+        else:
+            page = api("GET", "/me/tracks", {"limit": min(50, limit - len(out) + 10)}) or {}
+            liked = []
+            for item in page.get("items") or []:
+                row = song(item)
+                if row:
+                    row["added_at"] = item.get("added_at") or ""
+                    liked.append(row)
+        for item in liked:
+            tid = item["track_id"]
+            if tid in seen:
+                continue
+            seen.add(tid)
+            row = dict(item)
+            row["played_at"] = (row.pop("added_at", "") or "")[:16].replace("T", " ")
+            row["origin"] = "liked"
+            out.append(row)
+            if len(out) >= limit:
+                break
+    return {"source": "local+liked", "tracks": out}
+
+
+def do_recent(args, base):
+    res = read_recent(base, args.db, args.limit, refresh=args.refresh)
+    out = res["tracks"]
+    if res["source"] == "spotify":
+        return res, table(out, lambda row: (row.get("played_at") or "")[:16].replace("T", " "))
+    return res, table(out, lambda row: "%s (%s)" % (row.get("played_at") or "-", row.get("origin") or ""))
+
+
+def do_vibe(args, base):
+    """One-shot DJ room read: status + Up Next queue + recent vibe + local stats in parallel."""
+    limit = max(1, min(50, args.limit))
+    # Keep SQLite reads on the main thread; run Spotify IPC calls concurrently in worker threads.
+    local_recent = history.smart(base(), "recently-played", limit)
+    st_local = history.stats(base(), 15, limit, 10, history.since(args.since), "")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        f_status = pool.submit(status)
+        f_queue = pool.submit(api, "GET", "/me/player/queue")
+        f_recent = pool.submit(read_recent, None, args.db, limit, args.refresh, local_recent)
+        now = f_status.result()
+        qdata = f_queue.result() or {}
+        rec = f_recent.result()
+    if now.get("trackId"):
+        row = history.track(base(), now["trackId"])
+        now["playCount"], now["rating"] = (row["play_count"], row["rating"]) if row else (0, 0)
+    qnow = song(qdata.get("currently_playing"))
+    qup = songs(qdata.get("queue") or [])
+    qobj = {"currently_playing": qnow, "queue": qup,
+            "note": "Spotify merges manually queued tracks and upcoming playlist/radio tracks into one list; adding via queue cuts in right after the current song."}
+    out = {"status": now, "queue": qobj, "recent": rec, "stats": dict(st_local, since=args.since)}
+    text = "\n".join([
+        "%s: %s" % ("Playing" if now.get("playing") else "Paused", name(now) if now.get("title") else "Nothing"),
+        "", "Recent (%s)" % rec["source"], table(rec["tracks"][:10], lambda row: row.get("origin") or ""),
+        "", "Up next", table(qup[:10], lambda row: row["uri"]) if qup else "  nothing queued",
+    ])
+    return out, text
+
+
+def do_stats(args, base):
+    out = history.stats(base(), args.top, args.recent, args.skips, history.since(args.since), args.artist)
+    total = out["total"]
+    text = "%d plays of %d songs, %d skips, %s listened (%s%s)" % (total["plays"], total["songs"], total["skips"], clock(total["listened_ms"]), args.since, ", " + args.artist if args.artist else "")
+    if args.top:
+        text += "\n\nMost played\n" + table(out["top"], tally) + "\n\nMost played artists\n" + ("\n".join("%3d. %s  [%d plays]" % (at + 1, one["artist"], one["play_count"]) for at, one in enumerate(out["top_artists"])) or "  nothing yet")
+    if args.recent:
+        text += "\n\nPlayed last\n" + table(out["recent"], lambda row: day(row["last_played_at"]))
+    if args.skips:
+        text += "\n\nMost skipped\n" + table(out["skipped"], tally)
+    return dict(out, since=args.since, artist=args.artist), text
+
+
+def do_track(args, base):
+    found = history.find(base(), args.query)
+    change = args.rate is not None or args.note is not None
+    if not found:
+        # Not played yet: the song playing now, or one Spotify knows, can still be rated.
+        given = history.track_id(args.query)
+        if given and (len(given) == 22 or args.query.startswith(("spotify:", "http"))):
+            row = song(api("GET", "/tracks/" + given))
+            found = [row] if row else []
+        elif change:
+            now = status()
+            if now.get("trackId") and args.query.casefold() in ("now", now["trackId"].casefold(), (now.get("title") or "").casefold()):
+                found = [{"track_id": now["trackId"], "title": now["title"], "artist": now["artist"], "album": now["album"], "duration_ms": int(1000 * now["lengthSeconds"])}]
+        if not found:
+            raise MusicError("No song %r in the history. To rate one you have not played, give its spotify:track: address." % args.query)
+    if change:
+        if len(found) > 1:
+            exact = [one for one in found if one["title"].casefold() == args.query.casefold()]
+            if len(exact) != 1:
+                raise MusicError("Several songs fit %r. Use the id: %s" % (args.query, ", ".join("%s (%s)" % (name(one), one["track_id"]) for one in found[:6])))
+            found = exact
+        row = history.rate(base(), found[0], args.rate, args.note)
+    else:
+        row = history.track(base(), found[0]["track_id"]) or dict(found[0], play_count=0, skip_count=0, rating=0, notes="", plays=[], last_played_at=None, total_listened_ms=0)
+    return dict(row, also=found[1:]), "%s\n%s  %s\n%s, last played %s, %s listened%s%s" % (name(row), row.get("album") or "", row.get("uri") or "", tally(row), day(row.get("last_played_at")),
+        clock(row.get("total_listened_ms")), "\nNote: " + row["notes"] if row.get("notes") else "", "".join("\nAlso fits: %s  %s" % (name(one), tally(one)) for one in found[1:]))
+
+
+def do_unheard(args, base):
+    if args.tracks_json is not None:
+        if args.tracks_json == "-":
+            text = sys.stdin.read()
+        else:
+            with open(args.tracks_json, encoding="utf-8") as file:
+                text = file.read()
+        given = read_songs(text)
+    elif args.playlist:
+        given = playlist_songs(playlist(args.playlist)["id"])
+    elif args.artist:
+        given = search("artist:" + args.artist, "track", 50)
+    else:
+        raise MusicError("Give the songs to look through: --tracks-json, --playlist or --artist.")
+    if args.artist:
+        given = [one for one in given if args.artist.casefold() in history.names(one)[2].casefold()]
+    also = saved_tracks(args.db, refresh=args.refresh_saved) if args.include_saved else []
+    left = history.unheard(base(), given, also)
+    return {"candidates": len(given), "heard": len(given) - len(left), "unheard": left}, "%d of %d not heard yet\n%s" % (len(left), len(given), "\n".join(
+        "%3d. %s  %s" % (at + 1, " - ".join(filter(None, history.names(one)[2:0:-1])) or "?", history.names(one)[0]) for at, one in enumerate(left)))
+
+
+def do_smart(args, base):
+    rows = history.smart(base(), args.list, args.limit)
+    return {"list": args.list, "tracks": rows}, table(rows, tally)
+
+
+def format_search(items, kind):
+    if kind == "track":
+        return songs(items)
+    if kind == "playlist":
+        return [playlist_line(one) for one in items]
+    return [{"id": one.get("id"), "uri": one.get("uri"), "name": one.get("name") or "", "artist": ", ".join(who.get("name", "") for who in one.get("artists") or []), "released": one.get("release_date") or ""} for one in items]
+
+
+def search(query, kind, limit):
+    out = []
+    while len(out) < limit:
+        page = api("GET", "/search", {"q": query, "type": kind, "limit": min(10, limit - len(out)), "offset": len(out)}).get(kind + "s") or {}
+        items = page.get("items") or []
+        out += items
+        if not items or not page.get("next"):
+            break
+    out = [one for one in out if one][:limit]
+    return format_search(out, kind)
+
+
+def search_many(queries, kind, limit):
+    """Run multiple Spotify search queries concurrently (up to 10 in flight) and deduplicate results."""
+    per = max(1, min(10, limit))
+    reqs = [("GET", "/search", {"q": q, "type": kind, "limit": per, "offset": 0}, None) for q in queries]
+    pages_out = api_many(reqs, max_inflight=10)
+    by_query, merged, seen = {}, [], set()
+    key_field = "track_id" if kind == "track" else "id"
+    for q, raw in zip(queries, pages_out):
+        items = [one for one in ((raw or {}).get(kind + "s") or {}).get("items") or [] if one][:per]
+        parsed = format_search(items, kind)
+        by_query[q] = parsed
+        for row in parsed:
+            k = row.get(key_field)
+            if k and k not in seen:
+                seen.add(k)
+                merged.append(row)
+    return merged, by_query
+
+
+def do_search(args, base):
+    queries = [q.strip() for q in (args.query or []) if q and q.strip()]
+    if args.from_stdin:
+        queries += [line.strip() for line in sys.stdin.read().splitlines() if line.strip()]
+    if not queries:
+        raise MusicError("Give at least one search query.")
+    limit = max(1, min(200, args.limit))
+    if len(queries) == 1 and not args.from_stdin:
+        found = search(queries[0], args.type, limit)
+        if args.type == "track":
+            return {"type": "track", "tracks": found}, table(found, lambda row: row["uri"])
+        return {"type": args.type, "items": found}, "\n".join("%3d. %s  %s" % (at + 1, " - ".join(filter(None, (one.get("artist"), one["name"]))), one["uri"]) for at, one in enumerate(found)) or "  nothing found"
+    merged, by_query = search_many(queries, args.type, limit)
+    if args.type == "track":
+        return {"type": "track", "queries": queries, "tracks": merged, "by_query": by_query}, table(merged, lambda row: row["uri"])
+    return {"type": args.type, "queries": queries, "items": merged, "by_query": by_query}, "\n".join("%3d. %s  %s" % (at + 1, " - ".join(filter(None, (one.get("artist"), one["name"]))), one["uri"]) for at, one in enumerate(merged)) or "  nothing found"
+
+
+def do_playlists(args, base):
+    found = playlists()
+    return {"playlists": found}, "\n".join("%3d. %s  (%s songs)  %s" % (at + 1, one["name"], "?" if one["tracks"] is None else one["tracks"], one["id"]) for at, one in enumerate(found)) or "  no playlists"
+
+
+def do_playlist_tracks(args, base):
+    which = playlist(args.playlist)
+    found = playlist_songs(which["id"])
+    return {"playlist": which, "tracks": found}, table(found, lambda row: row["uri"])
+
+
+def do_playlist_create(args, base):
+    if not args.name.strip() or len(args.name) > 100:
+        raise MusicError("A playlist needs a name of up to 100 letters.")
+    given = [one for one in args.tracks.split(",") if one.strip()]
+    if args.from_stdin:
+        given += read_songs(sys.stdin.read())
+    uris, body = uris_of(given), {"name": args.name.strip(), "public": bool(args.public), "description": args.desc}
+    if args.dry_run:
+        return {"dry_run": True, "would_create": body, "uris": uris}, "Would make %r (%s) with %d songs. Nothing was made." % (body["name"], "public" if body["public"] else "private", len(uris))
+    made = api("POST", "/me/playlists", None, body)
+    if not made.get("id"):
+        raise MusicError("Spotify made no playlist.")
+    line = playlist_line(made)
+    try:
+        line["tracks"] = add_songs(made["id"], uris)
+    except MusicError as error:
+        raise MusicError("The playlist %s was made (%s). %s" % (body["name"], made["id"], error))
+    return {"playlist": line, "added": len(uris), "url": "https://open.spotify.com/playlist/" + made["id"]}, "Made %r with %d songs: https://open.spotify.com/playlist/%s" % (body["name"], len(uris), made["id"])
+
+
+def do_playlist_add(args, base):
+    uris, which = uris_of([track_uri(one) for one in args.uri]), playlist(args.playlist)
+    if args.dry_run:
+        return {"dry_run": True, "playlist": which, "uris": uris}, "Would add %d songs to %s. Nothing was added." % (len(uris), which["name"] or which["id"])
+    return {"playlist": which, "added": add_songs(which["id"], uris)}, "Added %d songs to %s" % (len(uris), which["name"] or which["id"])
+
+
+def do_record(args, base):
+    out = history.record_all(base(), args)
+    return out, json.dumps(out, ensure_ascii=False)
+
+
+def do_db_path(args, base):
+    path = history.db_path(args.db)
+    return {"path": path, "exists": os.path.exists(path)}, path
+
+
+def count(text):
+    if not re.fullmatch(r"\d{1,6}", text):
+        raise argparse.ArgumentTypeError("not a number: %r" % text)
+    return int(text)
+
+
+def build():
+    both = argparse.ArgumentParser(add_help=False)
+    both.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="answer in JSON")
+    both.add_argument("--db", default=argparse.SUPPRESS, metavar="PATH", help="another play history")
+    top = argparse.ArgumentParser(prog=APP, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, parents=[both])
+    todo = top.add_subparsers(dest="do", required=True, metavar="COMMAND")
+
+    def add(to, title, act, text):
+        one = to.add_parser(title, help=text, description=text, parents=[both])
+        one.set_defaults(act=act)
+        return one
+    add(todo, "status", do_status, "what is playing")
+    add(todo, "play", do_control, "go on playing, or play an address").add_argument("what", nargs="?", default="", metavar="URI")
+    for title, text in (("pause", "pause"), ("toggle", "play or pause"), ("next", "the next song"), ("prev", "the song before")):
+        add(todo, title, do_control, text)
+    add(todo, "seek", do_control, "go to a second of the song").add_argument("value", metavar="SECONDS")
+    add(todo, "volume", do_control, "the player's volume").add_argument("value", metavar="0-100")
+    add(todo, "shuffle", do_control, "shuffle on or off").add_argument("value", choices=("on", "off"))
+    add(todo, "repeat", do_control, "repeat nothing, the song, or the list").add_argument("value", choices=("off", "track", "context"))
+    one = add(todo, "stats", do_stats, "what you played most, last and skipped")
+    one.add_argument("--top", type=count, default=10); one.add_argument("--recent", type=count, default=10); one.add_argument("--skips", type=count, default=5)
+    one.add_argument("--since", default="all", metavar="7d|30d|365d|all"); one.add_argument("--artist", default="")
+    one = add(todo, "track", do_track, "one song's history, stars and note")
+    one.add_argument("query", metavar="ID_OR_WORDS"); one.add_argument("--rate", choices=list("012345")); one.add_argument("--note")
+    one = add(todo, "unheard", do_unheard, "leave out every song you have heard")
+    one.add_argument("--tracks-json", metavar="FILE|-"); one.add_argument("--playlist"); one.add_argument("--artist", default="")
+    one.add_argument("--include-saved", action="store_true", help="count your Liked Songs as heard")
+    one.add_argument("--refresh-saved", action="store_true", help="bypass the 10-minute Liked Songs cache")
+    one = add(todo, "smart", do_smart, "a list made from your history")
+    one.add_argument("list", choices=[title for title in history.LISTS]); one.add_argument("--limit", type=count, default=25)
+    one = add(todo, "search", do_search, "search Spotify (pass multiple queries or --from-stdin to run in parallel)")
+    one.add_argument("query", nargs="*"); one.add_argument("--from-stdin", action="store_true"); one.add_argument("--type", choices=("track", "artist", "album", "playlist"), default="track"); one.add_argument("--limit", type=count, default=10)
+    add(todo, "playlists", do_playlists, "your playlists")
+    more = todo.add_parser("playlist", help="songs of a playlist, or a new one").add_subparsers(dest="part", required=True, metavar="tracks|create|add")
+    add(more, "tracks", do_playlist_tracks, "the songs of a playlist").add_argument("playlist", metavar="ID_OR_NAME")
+    one = add(more, "create", do_playlist_create, "make a playlist (private unless --public)")
+    one.add_argument("name"); one.add_argument("--desc", default=""); one.add_argument("--tracks", default="", metavar="URI,..."); one.add_argument("--from-stdin", action="store_true")
+    way = one.add_mutually_exclusive_group(); way.add_argument("--public", action="store_true"); way.add_argument("--private", action="store_true")
+    one.add_argument("--dry-run", action="store_true", help="say what would be made")
+    one = add(more, "add", do_playlist_add, "add songs to a playlist")
+    one.add_argument("playlist", metavar="ID_OR_NAME"); one.add_argument("uri", nargs="+"); one.add_argument("--dry-run", action="store_true")
+    one = add(todo, "queue", do_queue, "show Up Next, or queue tracks right after this song (in order)")
+    one.add_argument("uri", nargs="*"); one.add_argument("--from-stdin", action="store_true"); one.add_argument("--dry-run", action="store_true")
+    one = add(todo, "recent", do_recent, "recently played tracks (or local history + newest Liked Songs)")
+    one.add_argument("--limit", type=count, default=20); one.add_argument("--refresh", action="store_true", help="re-check Spotify and bypass cache")
+    one = add(todo, "vibe", do_vibe, "one-shot DJ snapshot: status, Up Next queue, recent vibe and local stats in parallel")
+    one.add_argument("--limit", type=count, default=15); one.add_argument("--since", default="7d", metavar="7d|30d|365d|all"); one.add_argument("--refresh", action="store_true", help="bypass cache")
+    one = add(todo, "record", do_record, "write one stretch of listening down")
+    history.song_flags(one, history.EVENT); one.add_argument("--events", default="", help=argparse.SUPPRESS)
+    add(todo, "db-path", do_db_path, "where the history is")
+    return top
+
+
+def main(argv=None):
+    args = build().parse_args(argv)
+    args.json, args.db = getattr(args, "json", False), getattr(args, "db", None)
+    opened = []
+
+    def base():
+        if not opened:
+            opened.append(history.connect(args.db))
+        return opened[0]
+    try:
+        data, text = args.act(args, base)
+        print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else text)
+        return 0
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
+    except (MusicError, history.HistoryError, sqlite3.Error, OSError, ValueError) as error:
+        print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False) if args.json else "%s: %s" % (APP, error), file=sys.stdout if args.json else sys.stderr)
+        return 1
+    finally:
+        for one in opened:
+            one.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,7 +1,8 @@
 import QtQuick
 import qs.Commons
-import qs.Commons as Theme
 import qs.Ui
+import "skin"
+import "skin" as Theme
 
 import "Api.js" as Api
 
@@ -27,6 +28,19 @@ BorderSurface {
   property int reorderDropIndicator: 0
   property bool hovered: hoverHandler.hovered
   property bool actionsExpanded: false
+  // Only a skin shows these.
+  property bool showRemove: false
+  property string playingUri: ""
+  property bool lifted: false
+  readonly property alias skinRow: skinLoader.item
+  readonly property bool saveSupported: showSave && !!itemData && !!itemData.uri
+    && itemData.type !== "chapter"
+  readonly property string placeholderIcon: !itemData ? "󰝚"
+    : (itemData.type === "playlist" ? "󰲸"
+    : (itemData.type === "artist" ? "󰠃"
+    : (itemData.type === "album" ? "󰀥"
+    : (itemData.type === "show" || itemData.type === "episode" ? "󰦔"
+    : (itemData.type === "audiobook" || itemData.type === "chapter" ? "󰂺" : "󰝚")))))
 
   readonly property bool durationActionVisible: itemData
     && itemData.kind === "item" && Number(itemData.durationMs) > 0
@@ -73,6 +87,7 @@ BorderSurface {
   signal queueRequested(var item)
   signal playlistRequested(var item)
   signal saveRequested(var item)
+  signal removeRequested(var item)
   signal artistRequested(var item)
   signal albumRequested(var item)
   signal contextRequested(var item, real sceneX, real sceneY)
@@ -94,18 +109,19 @@ BorderSurface {
 
   width: parent ? parent.width : implicitWidth
   implicitWidth: Style.space(420)
-  implicitHeight: root.artworkEnabled ? Style.space(66) : Style.space(44)
+  implicitHeight: Skin.on ? Skin.px(50)
+    : root.artworkEnabled ? Style.space(66) : Style.space(44)
   height: implicitHeight
   radius: Style.cornerRadius
-  color: selected || reorderDragging
+  color: Skin.on ? "transparent" : selected || reorderDragging
     ? Style.selectedFillFor(foreground, accent)
     : (reorderDropIndicator !== 0 ? Style.hoverFillFor(foreground, accent)
     : (hovered ? Style.hoverFillFor(foreground, accent) : "transparent"))
-  borderSpec: selected || reorderDragging
+  borderSpec: !Skin.on && (selected || reorderDragging)
     ? Border.controlSpec("selected", foreground, accent)
     : Border.none()
   opacity: !enabled || reorderDragging ? 0.55 : 1
-  clip: true
+  clip: !Skin.on
 
   HoverHandler { id: hoverHandler }
 
@@ -181,8 +197,16 @@ BorderSurface {
     }
   }
 
+  Loader {
+    id: skinLoader
+    active: Skin.on
+    anchors.fill: parent
+    sourceComponent: MediaRowSkin { row: root }
+  }
+
   Row {
     id: contentRow
+    visible: !Skin.on
     anchors.fill: parent
     anchors.margins: Style.space(6)
     spacing: Style.space(9)
@@ -200,7 +224,7 @@ BorderSurface {
         id: rowArtwork
         anchors.fill: parent
         anchors.margins: Style.space(2)
-        requestedSource: root.artworkEnabled && root.itemData && root.itemData.imageUrl
+        requestedSource: !Skin.on && root.artworkEnabled && root.itemData && root.itemData.imageUrl
           ? root.itemData.imageUrl : ""
         retryLimit: 4
         sourceSize.width: 112
@@ -217,12 +241,7 @@ BorderSurface {
       Text {
         anchors.centerIn: parent
         visible: rowArtwork.status !== Image.Ready
-        text: !root.itemData ? "󰝚"
-          : (root.itemData.type === "playlist" ? "󰲸"
-          : (root.itemData.type === "artist" ? "󰠃"
-          : (root.itemData.type === "album" ? "󰀥"
-          : (root.itemData.type === "show" || root.itemData.type === "episode" ? "󰦔"
-          : (root.itemData.type === "audiobook" || root.itemData.type === "chapter" ? "󰂺" : "󰝚")))))
+        text: root.placeholderIcon
         color: root.muted
         font.family: root.fontFamily
         font.pixelSize: Style.font.iconLarge

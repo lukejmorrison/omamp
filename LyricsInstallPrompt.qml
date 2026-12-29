@@ -1,7 +1,8 @@
 import QtQuick
 import qs.Commons
-import qs.Commons as Theme
 import qs.Ui
+import "skin"
+import "skin" as Theme
 
 Item {
   id: root

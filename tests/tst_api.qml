@@ -956,6 +956,17 @@ TestCase {
     compare(page.total, 2)
   }
 
+  function test_playlistItemsWithout_movesTheRestUp() {
+    var rows = [0, 1, 2, 3].map(function(at) {
+      return { uri: at === 3 ? "u1" : "u" + at, playlistPosition: at, playlistSnapshot: "old" }
+    })
+    var left = Api.playlistItemsWithout(rows, "u1", 1, "new")
+    compare(left.map(function(row) { return row.uri + row.playlistPosition + row.playlistSnapshot }).join(), "u00new,u21new,u12new")
+    compare(rows[2].playlistPosition, 2)
+    verify(Api.playlistItemsWithout(rows, "other", 1, "new") === rows)
+    verify(Api.playlistItemsWithout(rows, "u1", 1, "") === rows)
+  }
+
   function test_playlistPageState_keepsLoadingPastSharedCacheLimit() {
     var existing = []
     var incoming = []
@@ -1014,6 +1025,16 @@ TestCase {
       JSON.stringify({
         context_uri: "spotify:playlist:list",
         offset: { position: 7 }
+      }))
+    compare(JSON.stringify(Api.playbackBody(rows[0], rows, "spotify:user:alice:collection")),
+      JSON.stringify({
+        context_uri: "spotify:user:alice:collection",
+        offset: { position: 0 }
+      }))
+    compare(JSON.stringify(Api.playbackBody(rows[0], [], "spotify:user:alice:collection")),
+      JSON.stringify({
+        context_uri: "spotify:user:alice:collection",
+        offset: { uri: "spotify:track:a" }
       }))
 
     var epRows = [
@@ -1917,5 +1938,13 @@ TestCase {
     compare(Api.idleMediaText("", item, "imageUrl", ""), "")
     compare(Api.idleMediaText("", null, "name", "Nothing playing"), "Nothing playing")
     compare(Api.idleMediaText("", item, "missing", ""), "")
+  }
+
+  function test_footerFit_dropsControlsInsteadOfOverlapping() {
+    compare(Api.footerFit(258, 258, 192), 2)
+    compare(Api.footerFit(257, 258, 192), 1)
+    compare(Api.footerFit(192, 258, 192), 1)
+    compare(Api.footerFit(191, 258, 192), 0)
+    compare(Api.footerFit(-20, 258, 192), 0)
   }
 }
