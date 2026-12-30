@@ -15,8 +15,10 @@ BarWidget {
 
   moduleName: "quickshell.spotify"
 
-  readonly property var spotify: bar && bar.shell
+  readonly property var spotifyService: bar && bar.shell
     ? bar.shell.serviceFor("quickshell.spotify") : null
+  // What plays: Spotify, or this computer with a file or a YouTube song, which answers the same way.
+  readonly property var spotify: WinampEngine.session ? WinampEngine.face : spotifyService
   readonly property color foreground: bar && !Skin.on ? bar.foreground : Theme.Color.foreground
   // The bar keeps the shell's own look; a skin only dresses the popup.
   readonly property string popupFont: Skin.on ? Skin.family
@@ -92,7 +94,7 @@ BarWidget {
     if (contextMenuVisible) return spotify && spotify.daemon.running ? ["stop", "open"] : ["open"]
     if (lyricsInstallPromptVisible) return ["prompt-cancel", "prompt-confirm"]
     if (miniShortcutHelpVisible) return ["help-close"]
-    if (spotify && !spotify.accountConnected) {
+    if (spotify && !spotify.accountConnected && !Skin.wszDeck) {
       var setupActions = ["setup"]
       if (spotify.loginBusy) setupActions.push("setup-cancel")
       setupActions.push("open")
@@ -388,7 +390,7 @@ BarWidget {
   }
 
   // Shuffle and repeat for the small .wsz deck.
-  WinampToggles { id: miniToggles; service: popup.wszMini ? root.spotify : null }
+  WinampToggles { id: miniToggles; service: popup.wszMini ? root.spotifyService : null }
 
   function activateMiniAction(action) {
     if (action === "help-close") toggleMiniShortcutHelp()
@@ -524,7 +526,7 @@ BarWidget {
   }
 
   function syncSettings() {
-    if (spotify) spotify.applySettings(settings)
+    if (spotifyService) spotifyService.applySettings(settings)
   }
 
   implicitWidth: button.implicitWidth
@@ -537,14 +539,17 @@ BarWidget {
   Timer { id: scaleSettle; interval: 200; onTriggered: if (root.barScale > 0 && root.barWindow.screen) Skin.learnScale(root.barWindow.screen.name, root.barScale) }
 
   // Both live as long as the bar does: the player itself comes and goes with its window.
+  Binding { target: WinampEngine; property: "service"; value: root.spotifyService; when: !!root.spotifyService; restoreMode: Binding.RestoreNone }
   Binding { target: WinampHistory; property: "service"; value: root.spotify; when: !!root.spotify; restoreMode: Binding.RestoreNone }
-  Binding { target: WinampMusicBridge; property: "service"; value: root.spotify; when: !!root.spotify; restoreMode: Binding.RestoreNone }
-  Binding { target: WinampRepeat; property: "service"; value: root.spotify; when: !!root.spotify; restoreMode: Binding.RestoreNone }
+  Binding { target: WinampMusicBridge; property: "service"; value: root.spotifyService; when: !!root.spotifyService; restoreMode: Binding.RestoreNone }
+  Binding { target: WinampRepeat; property: "service"; value: root.spotifyService; when: !!root.spotifyService; restoreMode: Binding.RestoreNone }
+  // A YouTube playlist dropped on the mini player asks its question in the big one.
+  Connections { target: WinampEngine; function onOfferChanged() { if (WinampEngine.offer && root.popupOpen) root.openFullPanel({ winamp: "pl" }) } }
 
   onSettingsChanged: syncSettings()
-  onSpotifyChanged: {
+  onSpotifyServiceChanged: {
     syncSettings()
-    if (spotify) spotify.registerPlayerSurface(root)
+    if (spotifyService) spotifyService.registerPlayerSurface(root)
   }
   onMiniPlayerEnabledChanged: if (!miniPlayerEnabled) close()
   onShortcutHintsEnabledChanged: if (!shortcutHintsEnabled) clearShortcutMode()
@@ -576,11 +581,11 @@ BarWidget {
   }
   Component.onCompleted: {
     syncSettings()
-    if (spotify) spotify.registerPlayerSurface(root)
+    if (spotifyService) spotifyService.registerPlayerSurface(root)
   }
-  Component.onDestruction: if (spotify) {
-    spotify.setUiVisible(surfaceKey, false)
-    spotify.unregisterPlayerSurface(root)
+  Component.onDestruction: if (spotifyService) {
+    spotifyService.setUiVisible(surfaceKey, false)
+    spotifyService.unregisterPlayerSurface(root)
   }
 
   BarIconButton {
@@ -835,6 +840,7 @@ BarWidget {
   }
 
   function togglePlayback() {
+    if (Skin.wszDeck && spotify && !spotify.accountConnected) { WinampEngine.playAny(); return }
     if (!spotify || !spotify.playbackStartable) return
     var on = !shownPlaying
     optimisticPlayState = on ? 1 : 0
@@ -863,7 +869,7 @@ BarWidget {
     // The skinned player is one fixed card; help and setup need the room.
     readonly property bool framed: Skin.on && !root.contextMenuVisible
       && !root.miniShortcutHelpVisible && !root.lyricsInstallPromptVisible
-      && !!root.spotify && root.spotify.accountConnected
+      && !!root.spotify && (root.spotify.accountConnected || Skin.wszDeck)
     readonly property bool wszMini: framed && Skin.wszDeck
     readonly property bool wszMenu: Skin.wszDeck && root.contextMenuVisible
     // The same size as the loose windows get on this screen.
@@ -1160,8 +1166,9 @@ BarWidget {
           mini: true
           unit: popup.wszUnit
           shaded: Skin.winampShadeMini
-          note: Skin.wszNote || (root.spotify ? root.spotify.lastError || root.spotify.statusMessage : "")
+          note: Skin.wszNote || WinampEngine.note || (root.spotify ? root.spotify.lastError || root.spotify.statusMessage : "")
           kbps: root.spotify ? String(root.spotify.bitrateKbps) : "320"
+          khz: WinampEngine.khz
           playing: root.shownPlaying
           hasTrack: !!(root.spotify && (root.spotify.title || root.spotify.lastPlayedItem))
           elapsedMs: Math.round((root.spotify ? root.spotify.positionSeconds : 0) * 1000)

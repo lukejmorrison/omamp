@@ -89,7 +89,11 @@ def seconds(value):
 
 
 def track_id(value):
-    """The id in "spotify:track:ID", a link to a song, or the id itself; "" for anything else."""
+    """The id in "spotify:track:ID", a link to a song, or the id itself; "" for anything else.
+    A file ("file:///...") and a YouTube song ("yt:ID") are known by their whole address."""
+    text = str(value or "").strip()
+    if re.fullmatch(r"file:///[^\x00-\x20]{1,4000}|yt:[A-Za-z0-9_-]{11}", text):
+        return text
     found = re.fullmatch(r"(?:spotify:track:|https?://open\.spotify\.com/(?:intl-[a-z-]+/)?track/)?([A-Za-z0-9]{1,64})(?:\?.*)?", str(value or "").strip())
     return found.group(1) if found else ""
 
@@ -166,7 +170,7 @@ def know(base, song):
     """Adds a song or fills in what is known of it; never wipes a name that is there."""
     name = track_id(song.get("track_id") or song.get("id") or song.get("uri"))
     if not name:
-        raise HistoryError("That is not a Spotify song: %r" % str(song.get("track_id") or song.get("id") or song.get("uri") or "")[:80])
+        raise HistoryError("That is not a song: %r" % str(song.get("track_id") or song.get("id") or song.get("uri") or "")[:80])
     title, artist, album = (str(song.get(key) or "")[:500] for key in ("title", "artist", "album"))
     base.execute("""INSERT INTO tracks(track_id, uri, title, artist, album, duration_ms, norm_key) VALUES(?,?,?,?,?,?,?)
       ON CONFLICT(track_id) DO UPDATE SET
@@ -174,7 +178,7 @@ def know(base, song):
         artist=CASE WHEN excluded.artist<>'' THEN excluded.artist ELSE artist END,
         album=CASE WHEN excluded.album<>'' THEN excluded.album ELSE album END,
         duration_ms=CASE WHEN excluded.duration_ms>0 THEN excluded.duration_ms ELSE duration_ms END""",
-        (name, "spotify:track:" + name, title, artist, album, whole(song.get("duration_ms")), norm_key(artist, title)))
+        (name, name if ":" in name else "spotify:track:" + name, title, artist, album, whole(song.get("duration_ms")), norm_key(artist, title)))
     row = base.execute("SELECT title, artist, norm_key FROM tracks WHERE track_id=?", (name,)).fetchone()
     key = norm_key(row["artist"], row["title"])
     if key != row["norm_key"]:

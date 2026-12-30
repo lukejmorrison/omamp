@@ -22,6 +22,7 @@ Item {
   // Words that take the song title's place for a moment.
   property string note: ""
   property string kbps: "320"
+  property string khz: "44"
   property bool mini: false
   // High-contrast LED ink against a #000000 bezel so dark-accent skins (e.g. #000000 or navy) never draw invisible badges.
   readonly property color ledInk: {
@@ -291,7 +292,8 @@ Item {
         color: Skin.worn.mqBg || "#000000"
         Text {
           anchors.verticalCenter: parent.verticalCenter
-          text: root.kbps
+          // As the program wrote four digits in room for three.
+          text: Number(root.kbps) > 999 ? Math.floor(Number(root.kbps) / 100) + "H" : root.kbps
           color: Skin.worn.mqInk || Skin.worn.ink
           font.family: Skin.keyFamily || Skin.family
           font.pixelSize: Math.max(1, Math.round(8 * root.unit))
@@ -309,7 +311,7 @@ Item {
         color: Skin.worn.mqBg || "#000000"
         Text {
           anchors.verticalCenter: parent.verticalCenter
-          text: "44"
+          text: root.khz
           color: Skin.worn.mqInk || Skin.worn.ink
           font.family: Skin.keyFamily || Skin.family
           font.pixelSize: Math.max(1, Math.round(8 * root.unit))

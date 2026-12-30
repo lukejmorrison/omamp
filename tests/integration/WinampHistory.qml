@@ -5,7 +5,7 @@ import "plugin/skin"
 // The play history and the way in for omamp, each with a player made up here and no window open.
 ShellRoot {
   id: root
-  QtObject {
+  QuietService {
     id: fake
     property bool accountConnected: true
     property bool useRemotePlayback: false
@@ -90,12 +90,16 @@ ShellRoot {
     same(fake.asked, ["toggle", "toggle", "next", "prev", "seek 12.5", "volume 0.4", "shuffle true", "PUT /me/player/repeat track", "queue spotify:track:abc track", "play spotify:playlist:abc context"], "done")
     ;[["seek", "-1"], ["seek", "x"], ["volume", "101"], ["shuffle", "1"], ["repeat", "x"], ["queue", "spotify:album:abc"], ["playUri", "file:///x"], ["playUri", ""], ["quit", ""], ["constructor", ""]].forEach(function(one) { check(bridge.control(one[0], one[1]).indexOf("error: ") === 0, "refused: " + one) })
     check(fake.asked.length === 10, "nothing more")
+    ;[["play", "{}"], ["play", "{\"items\":[]}"], ["play", "[\"spotify:track:abc\"]"], ["burn", "{\"items\":[\"spotify:track:abc\"]}"], ["queue", "{\"items\":[3]}"], ["queue", "x"]].forEach(function(one) { check(bridge.bring(one[0], one[1]).indexOf("error: ") === 0, "not brought: " + one) })
+    fake.asked = []
+    var job = JSON.parse(bridge.poll(bridge.bring("queue", "{\"items\":[\"spotify:track:abc\"]}")))
+    check(job.done && !job.ok && job.error.indexOf("Spotify does not know") === 0, "brought: " + JSON.stringify(job))
     var now = JSON.parse(bridge.status())
     same([now.connected, now.volume, now.device, now.userId, now.trackId], [true, 50, "Desk", "me", ""], "status")
   }
 
   property int step: 0
-  Component.onCompleted: { WinampHistory.service = fake; WinampMusicBridge.service = fake }
+  Component.onCompleted: { WinampHistory.service = fake; WinampMusicBridge.service = fake; WinampEngine.service = fake }
   Timer {
     interval: 500
     running: true
@@ -117,7 +121,7 @@ ShellRoot {
         fake.currentTrackId = "last"
         fake.positionSeconds = 0
         fake.playing = true
-      } else if (root.step === 29) { WinampHistory.service = null; WinampMusicBridge.service = null; console.log("WINAMP_HISTORY_PASS"); Qt.quit() }
+      } else if (root.step === 29) { WinampHistory.service = null; WinampMusicBridge.service = null; WinampEngine.service = null; console.log("WINAMP_HISTORY_PASS"); Qt.quit() }
     }
   }
 }

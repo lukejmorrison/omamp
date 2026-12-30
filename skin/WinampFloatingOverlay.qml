@@ -23,10 +23,11 @@ PanelWindow {
   exclusionMode: ExclusionMode.Ignore
   WlrLayershell.namespace: "omamp-winamp"
   // The file chooser is an ordinary window, so step behind it while it is open.
-  WlrLayershell.layer: Skin.wszPicking ? WlrLayer.Bottom : WlrLayer.Top
+  readonly property bool aside: Skin.wszPicking || WinampLibrary.picking
+  WlrLayershell.layer: aside ? WlrLayer.Bottom : WlrLayer.Top
   // Take the keyboard once when opening, then only while the pointer picks one of the windows.
   property bool primed: false
-  WlrLayershell.keyboardFocus: !shown || Skin.wszPicking ? WlrKeyboardFocus.None : primed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
+  WlrLayershell.keyboardFocus: !shown || aside ? WlrKeyboardFocus.None : primed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
   onBackingWindowVisibleChanged: if (backingWindowVisible) prime.restart(); else primed = false
   Timer { id: prime; interval: 150; onTriggered: { root.primed = true; keys.forceActiveFocus() } }
 
@@ -475,7 +476,7 @@ PanelWindow {
         shaded: Skin.winampShadeMain
         onShadeClicked: Skin.setWinamp({ winampShadeMain: !Skin.winampShadeMain })
       }
-      WinampDrop { anchors.fill: parent; unit: root.unit }
+      WinampDrop { anchors.fill: parent; unit: root.unit; model: root.model; place: "main" }
     }
     Item {
       id: eqBox
@@ -488,7 +489,7 @@ PanelWindow {
         onCloseClicked: Skin.setWinamp({ winampShowEq: false })
         Handle { z: -1; what: "eq"; onRolled: Skin.setWinamp({ winampShadeEq: !Skin.winampShadeEq }) }
       }
-      WinampDrop { anchors.fill: parent; unit: root.unit }
+      WinampDrop { anchors.fill: parent; unit: root.unit; model: root.model }
     }
     Item {
       id: artBox
@@ -502,7 +503,7 @@ PanelWindow {
         onCloseClicked: Skin.setWinamp({ winampShowArt: false })
         Handle { z: -1; what: "art"; onRolled: Skin.setWinamp({ winampShadeArt: !Skin.winampShadeArt }) }
       }
-      WinampDrop { anchors.fill: parent; unit: root.unit }
+      WinampDrop { anchors.fill: parent; unit: root.unit; model: root.model }
     }
     Item {
       id: lowBox
@@ -518,7 +519,7 @@ PanelWindow {
         Handle { z: -1; what: "pl"; onRolled: Skin.setWinamp({ winampShadePl: !Skin.winampShadePl }) }
       }
       Grip { what: "pl"; visible: !Skin.winampShadePl; width: 18 * root.unit }
-      WinampDrop { anchors.fill: parent; unit: root.unit }
+      WinampDrop { anchors.fill: parent; unit: root.unit; model: root.model; place: "pl" }
     }
     Item {
       id: stageBox
@@ -537,7 +538,7 @@ PanelWindow {
       }
       // Narrow, so the FULL key above it stays whole.
       Grip { what: "stage"; visible: !Skin.winampShadeStage && !root.full; width: 11 * root.unit }
-      WinampDrop { anchors.fill: parent; unit: root.unit }
+      WinampDrop { anchors.fill: parent; unit: root.unit; model: root.model }
     }
     WinampLyricsPrompt { id: lyrics; z: 100000; anchors.fill: parent; model: root.model; unit: root.unit }
     WinampMenu { id: menu; z: 100001; anchors.fill: parent; unit: root.unit; spec: root.model ? root.model.menu : null; onDone: root.model.menu = null }

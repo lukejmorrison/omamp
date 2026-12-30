@@ -5,6 +5,9 @@ singleton WinampAudio 1.0 WinampAudio.qml
 singleton WinampHistory 1.0 WinampHistory.qml
 singleton WinampMusicBridge 1.0 WinampMusicBridge.qml
 singleton WinampRepeat 1.0 WinampRepeat.qml
+singleton WinampLibrary 1.0 WinampLibrary.qml
+singleton WinampLocalEngine 1.0 WinampLocalEngine.qml
+singleton WinampEngine 1.0 WinampEngine.qml
 Text 1.0 Text.qml
 Button 1.0 Button.qml
 TextField 1.0 TextField.qml

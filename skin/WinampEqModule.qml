@@ -2,7 +2,8 @@ import QtQuick
 import "."
 
 // The equalizer window, 275 by 116, from the skin's own eqmain.bmp; rolled up, the strip of
-// eq_ex.bmp. It is there for the look: what it is set to is kept, the sound stays as it is.
+// eq_ex.bmp. It turns the sound of files and YouTube songs (WinampLocalEngine); what Spotify
+// plays stays as it is.
 Item {
   id: root
   property var model: null

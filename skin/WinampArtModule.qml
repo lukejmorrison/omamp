@@ -6,7 +6,7 @@ import ".."
 WinampFrame {
   id: root
   property var model: null
-  readonly property var service: model ? model.service : null
+  readonly property var service: model ? model.player : null
   readonly property bool wide: width >= 250 * unit
   readonly property bool small: unit < 1.7
   readonly property bool labels: wide && !small
@@ -170,7 +170,7 @@ WinampFrame {
           height: parent.row
           size: 12
           color: Skin.worn.dim
-          text: !root.service ? "" : root.service.sleepActive ? root.service.sleepStatusText()
+          text: !root.service ? "" : WinampEngine.sleepActive ? WinampEngine.sleepText()
             : root.service.hasMedia ? root.service.playbackDeviceName : ""
         }
       }
@@ -203,7 +203,7 @@ WinampFrame {
           leftAlign: root.labels
           label: root.labels ? modelData[1] : ""
           hint: modelData[2]
-          lit: !root.service ? false : what === "like" ? root.service.currentTrackSaved : what === "sleep" ? root.service.sleepActive : what === "lyrics" ? Skin.winampShowStage : false
+          lit: !root.service ? false : what === "like" ? root.service.currentTrackSaved : what === "sleep" ? WinampEngine.sleepActive : what === "lyrics" ? Skin.winampShowStage : false
           enabled: !!root.service && (what === "like" ? root.service.currentTrackSaveAvailable || asking.running : true)
           visible: what !== "lyrics" || !!root.service && root.service.showLyrics
           icon: what === "like" ? (lit ? "\uDB80\uDED1" : "\uDB80\uDED5") : what === "lyrics" ? "\uDB82\uDC03" : what === "device" ? "\uDB81\uDCC3" : "\uDB81\uDD94"

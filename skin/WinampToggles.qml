@@ -22,8 +22,10 @@ Item {
   readonly property bool localRepeatActive: WinampRepeat.active && (!WinampRepeat.service || WinampRepeat.service === service)
   readonly property string nativeRepeatMode: !service ? "off"
     : String(!localLoopOk && told && told.repeatMode || service.repeatMode || "off")
-  readonly property string actualRepeatMode: localRepeatActive ? "track" : nativeRepeatMode
-  readonly property bool actualShuffle: !service ? false
+  // A queue with songs from more than Spotify keeps its own (WinampEngine).
+  readonly property bool mixed: WinampEngine.session
+  readonly property string actualRepeatMode: mixed ? WinampEngine.repeatMode : localRepeatActive ? "track" : nativeRepeatMode
+  readonly property bool actualShuffle: mixed ? WinampEngine.shuffle : !service ? false
     : !localShuffleOk && told ? told.shuffle === true : service.shuffle === true
 
   property string pendingRepeat: ""
@@ -85,6 +87,7 @@ Item {
     return service.sendSonosControl("mode", service.sonosPlayMode(shownRepeatMode, shownShuffle))
   }
   function cycleRepeat() {
+    if (mixed) { forget(); WinampEngine.cycleRepeat(); return }
     if (!service) return
     // Local Repeat-One toggles cleanly off so Spotify's recommended queue resumes untouched.
     if (localRepeatActive) {
@@ -108,6 +111,7 @@ Item {
     else if (!speaker()) service.remotePlayerAction("PUT", "/me/player/repeat", service.controlQuery({ state: next }))
   }
   function toggleShuffle() {
+    if (mixed) { forget(); WinampEngine.setShuffle(!WinampEngine.shuffle); return }
     if (!service) return
     var next = !shownShuffle
     pendingShuffle = next ? 1 : 0

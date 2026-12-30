@@ -10,6 +10,7 @@ Item {
   readonly property var panel: model ? model.panel : null
   readonly property var service: model ? model.service : null
   readonly property alias flick: page
+  Component.onCompleted: WinampLibrary.checkTools()
   readonly property bool typing: deviceName.input.activeFocus || idle.input.activeFocus
   readonly property real gap: Skin.wpx(8)
   readonly property var winamps: Skin.availableSkins.filter(function(skin) { return skin.wszDeck === true })
@@ -121,7 +122,7 @@ Item {
         more: "Stack them in the middle again"
         WinampKey { unit: root.unit; label: "RESET"; onClicked: Skin.setWinamp({ winampPlaces: null, winampShowArt: true, winampShowPl: true, winampShadeMain: false, winampShadeArt: false, winampShadePl: false, winampShadeEq: false, winampShadeStage: false }) }
       }
-      Switch { name: "Equalizer"; more: "For the look. It does not change the sound"; on: Skin.winampShowEq; onFlipped: Skin.setWinamp({ winampShowEq: !on }) }
+      Switch { name: "Equalizer"; more: "Active on Local & YouTube (visual-only on Spotify)"; on: Skin.winampShowEq; onFlipped: Skin.setWinamp({ winampShowEq: !on }) }
       Switch { name: "Lyrics & Visualizer"; more: "The words as they are sung, or a picture of the sound"; on: Skin.winampShowStage; onFlipped: Skin.setWinamp({ winampShowStage: !on, winampShadeStage: false }) }
       Switch { name: "Now Playing"; more: "The cover and what comes next"; on: Skin.winampShowArt; onFlipped: Skin.setWinamp({ winampShowArt: !on }) }
       Switch { name: "Playlist"; more: "This window. PL on the player brings it back"; on: Skin.winampShowPl; onFlipped: Skin.setWinamp({ winampShowPl: !on }) }
@@ -129,6 +130,43 @@ Item {
       Switch { name: "Mini player first"; more: "From the icon in the bar"; on: root.panel.draftShowMiniPlayer; onFlipped: { root.panel.draftShowMiniPlayer = !on; root.panel.persistDraftSettings() } }
       Switch { name: "Covers"; more: "Off shows names only"; on: root.panel.draftShowArtwork; onFlipped: { root.panel.draftShowArtwork = !on; root.panel.persistDraftSettings() } }
       Switch { name: "Calm"; more: "No moving title or spectrum"; on: Skin.calm; onFlipped: Skin.setCalm(!Skin.calm) }
+
+      Head { text: "Sources"; height: Skin.wpx(36) }
+      Setting {
+        name: "Local Music"
+        more: WinampLibrary.scanning || WinampLibrary.scanNote ? WinampLibrary.scanNote || "Looking for music…" : WinampLibrary.count + (WinampLibrary.count === 1 ? " song" : " songs") + (WinampLibrary.folders.length ? "" : ". Add the folder your music is in")
+        WinampKey { unit: root.unit; label: "ADD FOLDER"; enabled: !WinampLibrary.picking && !WinampLibrary.scanning; onClicked: WinampLibrary.pick("folder", "", function(paths, error) { if (error) WinampEngine.problem(error); else if (paths.length) WinampLibrary.addFolder(paths[0]) }) }
+        WinampKey { unit: root.unit; label: "RESCAN"; enabled: !WinampLibrary.scanning && WinampLibrary.folders.length > 0; onClicked: WinampLibrary.rescan() }
+      }
+      Repeater {
+        model: WinampLibrary.folders
+        Setting {
+          required property var modelData
+          name: modelData.path.replace(/^\/home\/[^\/]+(?=\/|$)/, "~")
+          more: !modelData.there ? "Not there right now" : modelData.count + (modelData.count === 1 ? " song" : " songs")
+          WinampKey { unit: root.unit; label: "REMOVE"; hint: "Stop watching this folder. The files stay"; enabled: !WinampLibrary.scanning; onClicked: WinampLibrary.removeFolder(modelData.path) }
+        }
+      }
+      Switch {
+        name: "YouTube"
+        more: {
+          var t = WinampLibrary.tools
+          if (!t) return "Looking for yt-dlp and mpv…"
+          var gone = ["mpv", "yt-dlp"].filter(function(one) { return !t[one] })
+          return gone.length ? "Needs " + gone.join(" and ") + ", which " + (gone.length > 1 ? "are" : "is") + " not installed" : "yt-dlp " + t["yt-dlp"] + ", mpv " + t.mpv
+        }
+        on: WinampLibrary.youtube
+        onFlipped: WinampLibrary.set("youtube", on ? "off" : "on")
+      }
+      Setting {
+        visible: WinampLibrary.youtube
+        name: "YouTube sound"
+        more: WinampLibrary.quality === "128k" ? "The least data" : WinampLibrary.quality === "opus" ? "Opus where there is one" : "The best there is"
+        Repeater {
+          model: [["best", "BEST"], ["opus", "OPUS"], ["128k", "128K"]]
+          WinampKey { required property var modelData; unit: root.unit; toggle: true; lit: WinampLibrary.quality === modelData[0]; label: modelData[1]; onClicked: WinampLibrary.set("quality", modelData[0]) }
+        }
+      }
 
       Head { text: "Spotify"; height: Skin.wpx(36) }
       Setting {
@@ -145,6 +183,7 @@ Item {
       }
       Setting {
         id: devices
+        visible: root.panel.accountConnected
         name: "Playing on"
         more: root.service && root.service.playbackDeviceName ? root.service.playbackDeviceName : "No device picked"
         WinampKey { id: choose; unit: root.unit; label: "CHANGE"; onClicked: root.model.deviceMenu(choose) }

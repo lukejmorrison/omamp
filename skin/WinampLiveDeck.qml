@@ -5,7 +5,7 @@ import "."
 WinampDeck {
   id: root
   property var model: null
-  readonly property var service: model ? model.service : null
+  readonly property var service: model ? model.player : null
   readonly property var panel: model ? model.panel : null
   playing: !!model && model.playing
   hasTrack: !!model && model.hasTrack
@@ -19,6 +19,7 @@ WinampDeck {
   noteTick: model ? model.noteTick : 0
   hint: model ? model.hint : ""
   kbps: service ? String(service.bitrateKbps) : "320"
+  khz: WinampEngine.khz
   eqActive: Skin.winampShowEq
   plActive: Skin.winampShowPl
   onPrevClicked: model.deck("prev")

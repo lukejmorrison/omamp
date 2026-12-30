@@ -31,6 +31,8 @@ WinampFrame {
     || (settings.item ? settings.item.typing : false)
 
   function letGo() { list.forceActiveFocus() }
+  // Where a song comes from, where a list has more than one kind.
+  readonly property var signs: ({ spotify: "\uf1bc", local: "\uDB80\uDE4B", youtube: "\uDB81\uDDC3" })
 
   // --- what stands in the list, from top to bottom ----------------------------
   function pairs(out, items) {
@@ -43,7 +45,16 @@ WinampFrame {
     var shown = open ? items : items.slice(0, usual)
     for (var i = 0; i < shown.length; i += columns) out.push({ kind: "cards", items: shown.slice(i, i + columns) })
   }
-  function songsOf(out, items) { for (var i = 0; i < items.length; i++) out.push({ kind: "song", item: items[i], at: i }) }
+  function songsOf(out, items, from) { for (var i = 0; i < items.length; i++) out.push({ kind: "song", item: items[i], at: (from || 0) + i }) }
+  // One source's part of what a search found; `from` is where it starts in all of it.
+  function foundOf(out, id, text, items, from, all, more) {
+    if (!items.length) return
+    var few = model.opened === id ? items.length : all
+    out.push({ kind: "head", text: text, note: more || id === "local" && items.length >= 60 ? items.length + "+" : String(items.length) })
+    songsOf(out, items.slice(0, few), from)
+    if (items.length > few) out.push({ kind: "more", text: "All songs found", act: function() { root.model.opened = id } })
+    else if (model.opened === id && more) out.push({ kind: "more", text: service.searchLoading ? "Loading…" : "More songs", act: more })
+  }
   readonly property var rows: {
     var out = [], m = model, s = service
     if (!m || !s || shaded) return out
@@ -65,27 +76,36 @@ WinampFrame {
         if (!out.length) out.push({ kind: "note", text: s.artistCatalogLoading || s.detailLoading ? "Loading…" : "Nothing found for this artist." })
       } else {
         out.push({ kind: "head", text: "Library" })
+        var liked = WinampLibrary.likes.length + (m.connected && s.savedTracksLoaded ? s.savedTracks.length : 0), session = WinampEngine.session
         var places = [
-          { icon: "\uDB80\uDED1", text: "Liked Songs", note: s.savedTracksLoaded ? s.savedTracks.length + (s.savedTracksNext ? "+" : "") : "", uri: "liked", act: function() { m.openSongs("liked") } },
-          { icon: "\ue905", text: "Queue", note: s.queueLoaded ? String(s.queue.length) : "", uri: "queue", act: function() { m.openSongs("queue") } },
+          { icon: "\uDB80\uDED1", text: "Liked Songs", note: liked || s.savedTracksLoaded ? liked + (s.savedTracksNext ? "+" : "") : "", uri: "liked", act: function() { m.openSongs("liked") } },
+          { icon: "\uDB81\uDF5A", text: "Local Music", note: WinampLibrary.count ? String(WinampLibrary.count) : "", uri: "local", act: function() { m.openSongs("local") } },
+          { icon: "\ue905", text: "Queue", note: session ? String(WinampEngine.upcomingCount) : m.connected && s.queueLoaded ? String(s.queue.length) : "", uri: "queue", act: function() { m.openSongs("queue") } },
+        ]
+        if (m.connected) places = places.concat([
           { icon: "\uDB80\uDC25", text: "Albums", note: s.savedAlbumsLoaded ? s.savedAlbums.length + (s.savedAlbumsNext ? "+" : "") : "", act: function() { m.go("lib", "albums") } },
           { icon: "\ue906", text: "For You", note: "", act: function() { m.go("disc", "foryou") } },
           { icon: "\uDB80\uDC04", text: "Artists", note: "", act: function() { m.go("lib", "artists") } },
           { icon: "\uDB82\uDC03", text: "Podcasts", note: "", act: function() { m.go("lib", "shows") } },
           { icon: "\uDB81\uDC0A", text: "Saved Episodes", note: "", uri: "episodes", act: function() { m.openSongs("episodes") } }
-        ]
-        if (s.lastRadioPlaylist) places.splice(2, 0, { icon: "\ue904", text: s.lastRadioPlaying ? "Radio playing now" : "Last Radio", note: "", item: s.lastRadioPlaylist })
+        ])
+        if (m.connected && s.lastRadioPlaylist) places.splice(3, 0, { icon: "\ue904", text: s.lastRadioPlaying ? "Radio playing now" : "Last Radio", note: "", item: s.lastRadioPlaylist })
         pairs(out, places)
+        if (!m.connected) out.push({ kind: "more", text: "Connect Spotify in SET", act: function() { m.go("set") } })
         out.push({ kind: "head", text: "Your listening" })
         pairs(out, [
           { icon: "\uDB80\uDE38", text: "Top Played", note: WinampHistory.played.length ? String(WinampHistory.played.length) : "", uri: "h-top", act: function() { m.openSongs("h-top") } },
           { icon: "\uDB80\uDEDA", text: "Recently Played", note: WinampHistory.recent.length ? String(WinampHistory.recent.length) : "", uri: "h-recent", act: function() { m.openSongs("h-recent") } },
           { icon: "\uDB81\uDCCE", text: "Top Rated", note: WinampHistory.rated.length ? String(WinampHistory.rated.length) : "", uri: "h-rated", act: function() { m.openSongs("h-rated") } }
         ])
-        out.push({ kind: "head", text: "Playlists", note: s.playlists.length ? s.playlists.length + (s.playlistsNext ? "+" : "") : "", create: true })
-        pairs(out, s.playlists.map(function(p) { return { text: p.name, note: p.total ? String(p.total) : "", item: p } }))
-        if (!s.playlists.length) out.push({ kind: "note", text: s.playlistsLoading ? "Loading your playlists…" : "No playlists yet." })
+        // Your own first, then Spotify's.
+        var mine = WinampLibrary.playlists, theirs = m.connected ? s.playlists : [], lists = mine.concat(theirs)
+        out.push({ kind: "head", text: "Playlists", note: lists.length ? lists.length + (theirs.length && s.playlistsNext ? "+" : "") : "", create: true })
+        pairs(out, lists.map(function(p) { return { text: p.name, note: (p.mix === "youtube" ? root.signs.youtube + "  " : "") + (p.total ? p.total : p.own ? "empty" : ""), item: p } }))
+        if (!lists.length) out.push({ kind: "note", text: m.connected && s.playlistsLoading ? "Loading your playlists…" : "No playlists yet. NEW makes one that takes songs from anywhere." })
       }
+    } else if (view === "disc" && !m.connected) {
+      out.push({ kind: "note", text: "Discover comes from Spotify. Connect it in SET." })
     } else if (view === "disc") {
       if (sub === "foryou") {
         shelfOf(out, "recent", "Recently played", s.recentTracks, false)
@@ -111,19 +131,22 @@ WinampFrame {
       }
     } else if (view === "find") {
       var term = m.query.trim()
-      if (term === "") out.push({ kind: "note", text: "Type a song, artist, album or playlist." })
+      if (term === "") out.push({ kind: "note", text: m.connected ? "Type a song, artist, album or playlist." : "Type a song or an artist, or paste a YouTube link." })
       else {
-        if (m.found.length) out.push({ kind: "head", text: "Songs", note: s.searchNext("track") ? m.found.length + "+" : String(m.found.length) })
-        var few = m.opened === "songs" ? m.found.length : 8
-        songsOf(out, m.found.slice(0, few))
-        if (m.found.length > few) out.push({ kind: "more", text: "All songs found", act: function() { m.opened = "songs" } })
-        else if (m.opened === "songs" && s.searchNext("track")) out.push({ kind: "more", text: s.searchLoading ? "Loading…" : "More songs", act: function() { s.loadMoreSearch("track") } })
-        shelfOf(out, "f-albums", "Albums", s.searchItems("album"), false)
-        shelfOf(out, "f-lists", "Playlists", s.searchItems("playlist"), false)
-        shelfOf(out, "f-artists", "Artists", s.searchItems("artist"), false)
-        if (s.searchError) out.push({ kind: "note", text: s.searchError })
-        else if (s.searchLoading || s.searchQuery !== term && !out.length) out.push({ kind: "note", text: "Searching…" })
-        else if (!out.length) out.push({ kind: "note", text: "Nothing found for \u201c" + term + "\u201d." })
+        var one = m.findSource !== "all", spotify = m.connected && m.wants("spotify") && !WinampLibrary.link(term)
+        foundOf(out, "local", "On this computer", m.foundHere, 0, one ? 60 : 5, null)
+        foundOf(out, "songs", m.foundHere.length || m.foundOnYouTube.length ? "Spotify" : "Songs", m.foundOnSpotify, m.foundHere.length, 8, spotify && s.searchNext("track") ? function() { s.loadMoreSearch("track") } : null)
+        foundOf(out, "tube", "YouTube", m.foundOnYouTube, m.foundHere.length + m.foundOnSpotify.length, one ? 12 : 5, null)
+        if (spotify) {
+          shelfOf(out, "f-albums", "Albums", s.searchItems("album"), false)
+          shelfOf(out, "f-lists", "Playlists", s.searchItems("playlist"), false)
+          shelfOf(out, "f-artists", "Artists", s.searchItems("artist"), false)
+        }
+        if (m.wants("youtube") && m.tubeLoading) out.push({ kind: "note", text: "Asking YouTube…" })
+        else if (m.wants("youtube") && m.tubeError) out.push({ kind: "note", text: "YouTube: " + m.tubeError })
+        if (spotify && s.searchError) out.push({ kind: "note", text: s.searchError })
+        else if (spotify && (s.searchLoading || s.searchQuery !== term && !out.length)) out.push({ kind: "note", text: "Searching…" })
+        else if (!out.length && !WinampEngine.offer) out.push({ kind: "note", text: "Nothing found for \u201c" + term + "\u201d." })
       }
     }
     return out
@@ -252,7 +275,7 @@ WinampFrame {
     ignoreUnknownSignals: true
     function onSearchWanted() { soon.run(function() { if (root.view === "find" && !root.shaded) search.take() }) }
     function onFilteringChanged() { soon.run(function() { root.model.filtering ? filterField.take() : root.letGo() }) }
-    function onNamingChanged() { soon.run(function() { root.model.naming ? nameField.take() : root.letGo() }) }
+    function onNamingChanged() { if (root.model.naming) nameField.text = ""; soon.run(function() { root.model.naming ? nameField.take() : root.letGo() }) }
     function onShown() { if (root.view !== "find") soon.run(root.letGo) }
   }
 
@@ -302,7 +325,7 @@ WinampFrame {
       id: head
       y: tabs.height
       width: parent.width
-      height: Skin.wpx(root.view === "find" ? 40 : 32)
+      height: Skin.wpx(root.view === "find" ? 64 : 32)
       visible: root.view !== "set" && (root.view !== "lib" || root.sub !== "" || root.model.naming)
       readonly property bool songs: root.view === "pl"
       readonly property bool deep: songs || root.view === "lib" && root.sub !== ""
@@ -321,6 +344,25 @@ WinampFrame {
         onEdited: function(text) { root.model.search(text) }
         onAccepted: { root.model.searchNow(); root.letGo() }
       }
+      Row {
+        visible: search.visible
+        x: root.gap
+        y: Skin.wpx(38)
+        height: Skin.wpx(24)
+        spacing: Skin.wpx(14)
+        Repeater {
+          model: root.model ? root.model.findSources : []
+          WinampLine {
+            required property var modelData
+            height: parent.height
+            size: 12
+            font.bold: true
+            text: modelData[1]
+            color: from.containsMouse ? Skin.worn.accent : root.model.findSource === modelData[0] ? Skin.worn.gold || Skin.worn.accent : Skin.worn.dim
+            MouseArea { id: from; anchors.fill: parent; anchors.margins: -Skin.wpx(3); hoverEnabled: true; cursorShape: Qt.PointingHandCursor; Accessible.role: Accessible.Button; Accessible.name: "Search " + parent.modelData[1]; onClicked: root.model.lookIn(parent.modelData[0]) }
+          }
+        }
+      }
       WinampField {
         id: nameField
         visible: !!root.model && root.model.naming
@@ -329,9 +371,9 @@ WinampFrame {
         width: parent.width - 2 * root.gap - make.width - root.gap
         height: Skin.wpx(28)
         unit: root.unit
-        maximumLength: 100
-        hint: "Name of the new playlist"
-        onAccepted: { root.model.create(text); text = "" }
+        maximumLength: root.model && root.model.namingWhat === "link" ? 2000 : 100
+        hint: root.model ? root.model.namingHint : ""
+        onAccepted: root.model.create(text)
       }
       WinampKey {
         id: make
@@ -340,9 +382,9 @@ WinampFrame {
         y: Skin.wpx(2)
         height: Skin.wpx(28)
         unit: root.unit
-        label: "CREATE"
-        enabled: nameField.text.trim() !== "" && !!root.service && !root.service.playlistActionBusy
-        onClicked: { root.model.create(nameField.text); nameField.text = "" }
+        label: !root.model ? "" : root.model.namingWhat === "link" ? "ADD" : root.model.namingWhat === "queue" ? "SAVE" : "CREATE"
+        enabled: nameField.text.trim() !== "" && !!root.service && !(root.model.namingWhat === "spotify" && root.service.playlistActionBusy)
+        onClicked: root.model.create(nameField.text)
       }
       WinampKey {
         id: backKey
@@ -388,7 +430,7 @@ WinampFrame {
         height: parent.height
         spacing: Skin.wpx(6)
         WinampKey {
-          visible: head.songs && !!root.model && !!root.model.removals && root.model.removals.count > 0
+          visible: head.songs && !!root.model && root.model.undoCount > 0
           anchors.verticalCenter: parent.verticalCenter
           height: root.px(12)
           unit: root.unit
@@ -422,7 +464,7 @@ WinampFrame {
         }
       }
       Row {
-        visible: root.view === "disc"
+        visible: root.view === "disc" && !nameField.visible
         x: root.gap
         height: parent.height
         spacing: Skin.wpx(16)
@@ -440,11 +482,51 @@ WinampFrame {
       }
     }
 
+    // A YouTube playlist that was pasted or dropped: what it is, and what to do with it.
+    Item {
+      id: offer
+      readonly property var what: WinampEngine.offer
+      readonly property bool both: !!what && !!what.song
+      visible: !!what && root.view !== "set"
+      y: head.visible ? head.y + head.height : tabs.height
+      width: parent.width
+      height: visible ? Skin.wpx(62) : 0
+      Rectangle { x: Skin.wpx(4); y: Skin.wpx(2); width: parent.width - 2 * x; height: parent.height - Skin.wpx(6); color: Skin.worn.hover; border.width: Math.max(1, Math.round(root.unit * Skin.dpr) / Skin.dpr); border.color: Skin.worn.dim }
+      WinampLine {
+        x: Skin.wpx(12)
+        y: Skin.wpx(5)
+        width: gone.x - x - root.gap
+        height: Skin.wpx(20)
+        color: Skin.worn.accent
+        text: !offer.what ? "" : "\u201c" + offer.what.title + "\u201d \u00b7 " + offer.what.tracks.length + (offer.what.total > offer.what.tracks.length ? " of " + offer.what.total : "") + " tracks (YouTube)"
+      }
+      WinampLine {
+        id: gone
+        x: parent.width - width - Skin.wpx(14)
+        y: Skin.wpx(5)
+        height: Skin.wpx(20)
+        size: 16
+        color: goneArea.containsMouse ? Skin.worn.accent : Skin.worn.dim
+        text: "\u00d7"
+        MouseArea { id: goneArea; anchors.fill: parent; anchors.margins: -Skin.wpx(5); hoverEnabled: true; cursorShape: Qt.PointingHandCursor; Accessible.role: Accessible.Button; Accessible.name: "Close"; onClicked: WinampEngine.forget() }
+      }
+      Row {
+        x: Skin.wpx(12)
+        y: Skin.wpx(28)
+        spacing: Skin.wpx(4)
+        Repeater {
+          model: !offer.what ? [] : offer.both ? [["song", "THIS SONG"], ["all", "FULL PLAYLIST (" + offer.what.tracks.length + ")"]]
+            : [["play", "PLAY NOW"], ["queue", typeof offer.what.how === "function" ? "+ THIS LIST" : "+ QUEUE"], ["save", "SAVE TO LIB"]]
+          WinampKey { required property var modelData; height: Skin.wpx(24); unit: root.unit; label: modelData[1]; onClicked: root.model.answerOffer(modelData[0]) }
+        }
+      }
+    }
+
     ListView {
       id: list
       objectName: "winamp-list"
       visible: root.view !== "set"
-      y: head.visible ? head.y + head.height : tabs.height
+      y: offer.y + offer.height
       width: parent.width
       height: parent.height - y
       clip: true
@@ -464,6 +546,7 @@ WinampFrame {
       }
       function near() {
         if (!root.model || root.shaded || !root.service || contentY < originY + most - height) return
+        if (!root.model.connected) return
         if (root.view === "pl") root.model.loadMore()
         else if (root.view === "lib" && root.sub === "" && root.service.playlistsNext !== "" && !root.service.playlistsLoading) root.service.loadMorePlaylists()
         else if (root.view === "lib" && ["albums", "artists", "shows"].indexOf(root.sub) >= 0 && root.service.libraryNext(root.sub) !== "" && !root.service.libraryLoading(root.sub))
@@ -496,7 +579,18 @@ WinampFrame {
         readonly property color ink: picked ? Skin.worn.nowInk : now || over ? Skin.worn.accent : Skin.worn.listInk || Skin.worn.ink
         Rectangle { anchors.fill: parent; color: line.picked ? Skin.worn.sel || Skin.worn.hover : Skin.worn.hover; visible: line.picked || line.over || root.under(line.slot, 0) }
         WinampLine {
+          id: origin
+          visible: root.model.sources > 1
           x: root.gap
+          width: visible ? Skin.wpx(20) : 0
+          height: parent.height
+          size: 12
+          elide: Text.ElideNone
+          color: line.picked ? line.ink : Skin.worn.dim
+          text: !line.song ? "" : root.signs[WinampLibrary.sourceOf(line.song)]
+        }
+        WinampLine {
+          x: root.gap + origin.width
           width: (tools.visible ? tools.x : tally.text !== "" ? tally.x : time.x) - x - root.gap
           height: parent.height
           color: line.ink
@@ -549,14 +643,14 @@ WinampFrame {
           Sign { id: play; text: "\uDB81\uDC0A"; name: "Play"; ink: line.ink; onChosen: root.model.playAt(line.row.at) }
           Sign {
             id: heart
-            readonly property bool saved: !!root.service && !!line.song && (root.service.savedUrisRevision, root.service.isSaved(line.song))
+            readonly property bool saved: WinampEngine.isLiked(line.song)
             text: saved ? "\uDB80\uDED1" : "\uDB80\uDED5"
             name: saved ? "Remove from Liked Songs" : "Save to Liked Songs"
             ink: line.ink
-            onChosen: root.service.toggleSaved(line.song)
+            onChosen: WinampEngine.toggleLiked(line.song)
           }
-          Sign { id: queue; visible: root.model.kind !== "queue" || root.view !== "pl"; text: "\uDB81\uDC15"; name: "Add to queue"; ink: line.ink; onChosen: root.service.addToQueue(line.song) }
-          Sign { id: remove; visible: root.view === "pl" && root.model.editable; text: "\uDB80\uDD56"; name: "Remove from playlist"; ink: line.ink; onChosen: root.model.remove([line.song]) }
+          Sign { id: queue; visible: root.model.kind !== "queue" || root.view !== "pl"; text: "\uDB81\uDC15"; name: "Add to queue"; ink: line.ink; onChosen: WinampEngine.enqueue([line.song]) }
+          Sign { id: remove; visible: root.view === "pl" && root.model.editable; text: "\uDB80\uDD56"; name: root.model.kind === "queue" ? "Remove from queue" : "Remove from playlist"; ink: line.ink; onChosen: root.model.remove([line.song]) }
         }
       }
     }
@@ -760,7 +854,7 @@ WinampFrame {
           label: !words.row ? "" : words.row.create ? "NEW" : words.row.open ? "LESS" : "ALL"
           hint: words.row && words.row.create ? "New playlist" : ""
           onClicked: {
-            if (words.row.create) root.model.naming = true
+            if (words.row.create) root.model.ask("playlist")
             else root.model.opened = words.row.open ? "" : words.row.id
           }
         }
@@ -894,11 +988,11 @@ WinampFrame {
     elide: Text.ElideRight
     text: root.model ? root.model.times : ""
   }
-  Readout { x: root.width - 67 * root.unit - width; low: 7; text: root.service && root.model.hasTrack ? String(Math.floor(root.service.positionSeconds / 60)) : "" }
+  Readout { x: root.width - 67 * root.unit - width; low: 7; text: root.service && root.model.hasTrack ? String(Math.floor(root.model.player.positionSeconds / 60)) : "" }
   Readout {
     x: root.width - 54 * root.unit - width
     low: 7
-    readonly property int sec: root.service ? Math.floor(root.service.positionSeconds) % 60 : 0
+    readonly property int sec: root.service ? Math.floor(root.model.player.positionSeconds) % 60 : 0
     text: root.service && root.model.hasTrack ? (sec < 10 ? "0" : "") + sec : ""
   }
 }

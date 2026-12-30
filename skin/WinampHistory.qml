@@ -19,8 +19,8 @@ Item {
   // --- counting -------------------------------------------------------------------
   property var heard: Listen.fresh()
   // The service's own position stands still while no window is open.
-  function place() {
-    var s = service
+  function place() { return placeOf(service) }
+  function placeOf(s) {
     if (!s) return 0
     var at = s.useRemotePlayback ? Api.displayedRemotePosition(s.remotePlayback, s.pendingRemoteSeek, Date.now())
       : s.activePlayer ? s.activePlayer.positionSupported ? s.activePlayer.position : 0 : s.positionSeconds
@@ -112,7 +112,8 @@ Item {
   // A song as the lists of the player know it.
   function item(row) {
     return { kind: "item", type: "track", id: row.track_id, uri: row.uri, name: row.title || "Untitled", subtitle: row.artist || "", album: row.album || "",
-      artists: [], albumItem: null, parentContext: null, imageUrl: "", durationMs: row.duration_ms || 0, externalUrl: "https://open.spotify.com/track/" + row.track_id }
+      artists: [], albumItem: null, parentContext: null, imageUrl: /^yt:/.test(row.uri) ? "https://i.ytimg.com/vi/" + row.uri.slice(3) + "/mqdefault.jpg" : "",
+      durationMs: row.duration_ms || 0, externalUrl: /^yt:/.test(row.uri) ? "https://www.youtube.com/watch?v=" + row.uri.slice(3) : /^spotify:/.test(row.uri) ? "https://open.spotify.com/track/" + row.track_id : "" }
   }
   function idOf(song) { return song ? /^spotify:track:/.test(String(song.uri || "")) ? String(song.uri).slice(14) : song.type === "track" ? String(song.id || "") : "" : "" }
   function plays(id) { var one = songs[id]; return one ? one[0] : 0 }

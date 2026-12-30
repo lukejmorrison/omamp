@@ -614,6 +614,7 @@ cp "$source_root/"*.js "$test_root/history/plugin/"
 cp -r "$source_root/skin" "$test_root/history/plugin/"
 cp "$source_root/scripts/oma-history.py" "$test_root/history/plugin/scripts/"
 cp -r /usr/share/omarchy/shell/Commons /usr/share/omarchy/shell/Ui "$test_root/history/"
+cp "$source_root/tests/fixtures/QuietService.qml" "$test_root/history/"
 cp "$source_root/tests/integration/WinampHistory.qml" "$test_root/history/shell.qml"
 env -u WAYLAND_DISPLAY -u OMAMP_DB HOME="$test_root/history-home" XDG_STATE_HOME="$test_root/history-state" QT_QPA_PLATFORM=offscreen \
   timeout 30s qs --no-color -p "$test_root/history" > "$test_root/history-output" 2>&1 || {
@@ -637,6 +638,34 @@ for _ in range(50):
 assert found == {"one": 1, "three": 1, "last": 1}, found
 PYTHON
 echo 'Quickshell play history and omamp test passed.'
+
+# Files, YouTube and Spotify in one queue. mpv plays into nothing; YouTube is made up here.
+PYTHONDONTWRITEBYTECODE=1 python3 "$source_root/tests/test_library.py"
+if command -v mpv >/dev/null 2>&1 && command -v ffmpeg >/dev/null 2>&1; then
+  PYTHONDONTWRITEBYTECODE=1 python3 "$source_root/tests/test_mpv.py"
+  cp "$source_root/scripts/"omamp-*.py "$test_root/history/plugin/scripts/"
+  cp "$source_root/tests/integration/WinampSources.qml" "$test_root/history/shell.qml"
+  python3 "$source_root/tests/fixtures/make-music.py" "$test_root/music"
+  python3 "$source_root/tests/fixtures/fake-youtube.py" "$test_root/tube" > "$test_root/tube-output" &
+  tube=$!
+  for _ in {1..100}; do [[ -s $test_root/tube-output ]] && break; sleep 0.1; done
+  sources=0
+  env HOME="$test_root/sources-home" XDG_STATE_HOME="$test_root/sources-state" XDG_CACHE_HOME="$test_root/sources-cache" XDG_CONFIG_HOME="$test_root/sources-config" \
+    MUSIC="$test_root/music" PATH="$test_root/tube/bin:$PATH" OMAMP_MPV_AO=null OMAMP_MPV_CA="$test_root/tube/cert.pem" QT_QPA_PLATFORM=offscreen \
+    timeout 90s qs --no-color -p "$test_root/history" > "$test_root/sources-output" 2>&1 || sources=$?
+  kill "$tube" 2>/dev/null || true
+  wait "$tube" 2>/dev/null || true
+  # What a singleton says while it is taken down at the end does not count.
+  sed -i '/WINAMP_SOURCES_PASS/q' "$test_root/sources-output"
+  if ((sources)) || ! rg -q WINAMP_SOURCES_PASS "$test_root/sources-output" \
+      || rg -i 'ReferenceError|TypeError|binding loop|Unable to assign|WINAMP_SOURCES_FAIL' "$test_root/sources-output"; then
+    cat "$test_root/sources-output"
+    exit 1
+  fi
+  echo 'Quickshell files, YouTube and mixed queue test passed.'
+else
+  echo 'Quickshell files, YouTube and mixed queue test skipped: mpv or ffmpeg is not installed.'
+fi
 
 # Covers on discs are only for a smooth skin that asks.
 cp "$source_root/tests/integration/SkinDisc.qml" "$test_root/app/shell.qml"

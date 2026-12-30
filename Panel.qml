@@ -130,6 +130,9 @@ Item {
   // desktop, or together in this window. Signing in keeps the plain page.
   // Going from one such skin to another turns the skin off for a moment; wait it out.
   property bool winampHeld: false
+  onWinampHeldChanged: Qt.callLater(function() { root.updateLoginGate() })
+  // Whoever plays: Spotify, or this computer with a file or a YouTube song.
+  readonly property var player: WinampEngine.session ? WinampEngine.face : service
   readonly property bool winampOn: winampHeld && currentTab !== "login"
   readonly property bool winampFloating: winampOn && Skin.winampMode !== "tiled"
   readonly property alias winampRemovals: removals
@@ -1857,9 +1860,9 @@ Item {
   }
 
   function seekBy(seconds) {
-    if (!service || !service.playbackControllable) return
-    service.seekSeconds(Api.seekPosition(service.positionSeconds, seconds,
-      service.lengthSeconds))
+    if (!player || !player.playbackControllable) return
+    player.seekSeconds(Api.seekPosition(player.positionSeconds, seconds,
+      player.lengthSeconds))
   }
 
   // --- skin moves -----------------------------------------------------------
@@ -1884,7 +1887,7 @@ Item {
 
   property int optimisticPlayState: -1
   readonly property bool shownPlaying: optimisticPlayState >= 0
-    ? optimisticPlayState === 1 : !!(service && service.playing)
+    ? optimisticPlayState === 1 : !!(player && player.playing)
 
   Timer {
     id: optimisticPlayTimer
@@ -1894,11 +1897,11 @@ Item {
   }
 
   Connections {
-    target: root.service
+    target: root.player
     ignoreUnknownSignals: true
     function onPlayingChanged() {
-      if (!root.service || root.optimisticPlayState < 0) return
-      if ((root.optimisticPlayState === 1) === !!root.service.playing) {
+      if (!root.player || root.optimisticPlayState < 0) return
+      if ((root.optimisticPlayState === 1) === !!root.player.playing) {
         root.optimisticPlayState = -1
         optimisticPlayTimer.stop()
       }
@@ -1906,11 +1909,11 @@ Item {
   }
 
   function togglePlayback() {
-    if (!service || !service.playbackStartable) return
+    if (!player || !player.playbackStartable) return
     var on = !shownPlaying
     optimisticPlayState = on ? 1 : 0
     optimisticPlayTimer.restart()
-    service.togglePlayback()
+    player.togglePlayback()
     if (!winampOn) moves.pulse(playButton, on)
   }
 
@@ -1960,23 +1963,23 @@ Item {
   }
 
   function setPanelVolume(value, live) {
-    if (!service || !service.volumeSupported) return
+    if (!player || !player.volumeSupported) return
     var before = volumeSlider.shownProgress
-    service.setVolume(Api.nextVolume(value, 0), live === true)
+    player.setVolume(Api.nextVolume(value, 0), live === true)
     if (live !== true && !winampOn) moves.tide(before)
   }
 
   function adjustVolume(delta) {
-    if (!service) return
+    if (!player) return
     var now = Date.now()
     if (now - lastVolumeAdjustAt < 8) return
     lastVolumeAdjustAt = now
-    setPanelVolume(Api.nextVolume(service.volume, delta))
+    setPanelVolume(Api.nextVolume(player.volume, delta))
   }
 
   function toggleMute() {
     var before = volumeSlider.shownProgress
-    if (service) service.toggleMute()
+    if (player) player.toggleMute()
     if (!winampOn) moves.tide(before)
   }
 
@@ -2014,7 +2017,8 @@ Item {
       currentTab = requestedTab
     if (accountConnected) {
       openedForLogin = false
-    } else if (!sessionPending) {
+    // The player of a .wsz skin plays files and YouTube songs without Spotify too.
+    } else if (!sessionPending && !winampHeld) {
       currentTab = "login"
       universalSearchActive = false
       searchInContext = true
@@ -2077,6 +2081,7 @@ Item {
   }
 
   function chooseTab(tab) {
+    if (!accountConnected && winampHeld) return
     if (!accountConnected) {
       currentTab = "login"
       openedForLogin = true
@@ -2145,6 +2150,11 @@ Item {
   function updateLoginGate() {
     if (!opened) return
     if (sessionPending) return
+    if (!accountConnected && winampHeld) {
+      if (currentTab === "login") currentTab = "library"
+      openedForLogin = false
+      return
+    }
     if (!accountConnected) {
       currentTab = "login"
       universalSearchActive = false

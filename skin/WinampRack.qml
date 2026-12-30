@@ -136,7 +136,8 @@ FocusScope {
     onCloseClicked: Skin.setWinamp({ winampShowStage: false })
     onFullClicked: root.model.stageFull = !root.model.stageFull
   }
-  WinampDrop { anchors.fill: parent; unit: root.unit }
+  WinampDrop { height: low.visible ? root.listTop : root.height; width: root.width; unit: root.unit; model: root.model; place: "main" }
+  WinampDrop { visible: low.visible; x: low.x; y: low.y; width: low.width; height: low.height; unit: root.unit; model: root.model; place: "pl" }
   WinampLyricsPrompt { model: root.model; unit: root.unit; anchors.fill: parent }
   WinampMenu { id: menu; anchors.fill: parent; unit: root.unit; spec: root.model ? root.model.menu : null; onDone: root.model.menu = null }
   WinampCursor { id: pointer }
