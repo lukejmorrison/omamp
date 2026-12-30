@@ -36,6 +36,10 @@ for backup in "$plugins_dir"/.itskaitou.omamp.bak.*; do
 done
 
 rm -f -- "$HOME/.local/bin/omamp"
+rm -f -- "${XDG_DATA_HOME:-"$HOME/.local/share"}/applications/omamp.desktop"
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "${XDG_DATA_HOME:-"$HOME/.local/share"}/applications" >/dev/null 2>&1 || true
+fi
 [[ -L "$HOME/.agents/skills/omamp" ]] && rm -f -- "$HOME/.agents/skills/omamp"
 [[ -L "$HOME/.claude/skills/omamp" ]] && rm -f -- "$HOME/.claude/skills/omamp"
 

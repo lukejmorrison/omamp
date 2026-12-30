@@ -187,6 +187,33 @@ fi
 echo "Installed CLI: $HOME/.local/bin/omamp"
 echo "Installed agent skill: $HOME/.agents/skills/omamp"
 
+# Register omAmp as an audio file handler so double-clicking music files in Files plays in omAmp
+apps_dir="${XDG_DATA_HOME:-"$HOME/.local/share"}/applications"
+install -d -m 755 -- "$apps_dir"
+cat > "$apps_dir/omamp.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=omAmp
+Comment=Play audio files in omAmp
+Exec=omamp play --open %F
+Icon=audio-x-generic
+Terminal=false
+NoDisplay=true
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;audio/mp3;audio/flac;audio/x-flac;audio/wav;audio/x-wav;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/mp4;audio/x-m4a;audio/aac;audio/x-ms-wma;audio/aiff;audio/x-aiff;audio/x-matroska;audio/x-wavpack;audio/webm;audio/x-mpegurl;application/vnd.apple.mpegurl;
+DESKTOP
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+fi
+if command -v xdg-mime >/dev/null 2>&1; then
+  xdg-mime default omamp.desktop \
+    audio/mpeg audio/mp3 audio/flac audio/x-flac audio/wav audio/x-wav \
+    audio/ogg audio/x-vorbis+ogg audio/opus audio/mp4 audio/x-m4a audio/aac \
+    audio/x-ms-wma audio/aiff audio/x-aiff audio/x-matroska audio/x-wavpack \
+    audio/x-mpegurl application/vnd.apple.mpegurl >/dev/null 2>&1 || true
+fi
+echo "Registered audio file handler: $apps_dir/omamp.desktop"
+
 # Seed the bundled MIT default skin (omAmp Classic) if not yet installed
 if [[ -f "$source_root/assets/omamp-classic.wsz" && ! -f "$HOME/.local/share/omamp/skins/omamp-classic/skin.json" ]]; then
   if python3 -c "import PIL" >/dev/null 2>&1; then
