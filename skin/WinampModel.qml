@@ -1051,22 +1051,40 @@ Item {
   function ownCopy(playlist) {
     service.makePlaylistYourOwn(playlist, function(copy) { if (copy) root.openItem(copy) })
   }
+  function openNowPlayingMenu(x, y) {
+    var now = player ? player.currentTrackItem : null
+    if (!now) return
+    lastSpot = { x: x, y: y }
+    menuAt(x, y, function() {
+      var track = now.type === "track" || !now.type
+      var spotify = WinampLibrary.sourceOf(now) === "spotify"
+      var out = [{ text: "Add to playlist…", act: function() {
+        var spot = root.lastSpot
+        root.menuAt(spot.x, spot.y, root.playlistChoices([now]))
+      } }]
+      out.push({ text: WinampEngine.isLiked(now) ? "Remove from Liked Songs" : "Save to Liked Songs", act: function() { WinampEngine.toggleLiked(now) } })
+      if (track) out.push({ text: "Rate this song…", act: function() { root.menuAt(root.lastSpot.x, root.lastSpot.y, root.starChoices(now)) } })
+      if (track && spotify && root.connected) out.push({ text: "Start radio from this song", act: function() { root.service.startRadio(now) } })
+      if (root.player && root.player.currentArtistContextAvailable) out.push({ text: "Go to artist", act: function() { root.player.currentContext("artist", function(thing) { root.openItem(thing) }) } })
+      if (root.player && root.player.currentAlbumContextAvailable) out.push({ text: "Go to album", act: function() { root.player.currentContext("album", function(thing) { root.openItem(thing) }) } })
+      root.linkChoices(out, now)
+      return out
+    })
+  }
   function barMenu(which, from) {
     if (which === "add") return openMenu(from, function() {
-      var picks = root.chosen, now = root.player ? root.player.currentTrackItem : null, here = root.editable && root.kind !== "queue"
-      return [
+      var picks = root.chosen, inQueue = root.view === "pl" && root.kind === "queue"
+      var out = [
         { text: "Find songs to add", act: function() { root.go("find") } },
-        { text: here ? "Add the song playing now here" : "Add the song playing now…", off: !now, act: function() {
-          if (here) root.addTo([now], root.item)
-          else root.openMenu(from, root.playlistChoices([now]))
-        } },
-        { text: "Add picked to playlist… (" + picks.length + ")", off: !picks.length, act: function() { root.openMenu(from, root.playlistChoices(picks)) } },
-        { text: "Add picked to queue (" + picks.length + ")", off: !picks.length, act: function() { WinampEngine.enqueue(picks) } },
-        null,
+        { text: "Add picked to playlist… (" + picks.length + ")", off: !picks.length, act: function() { root.openMenu(from, root.playlistChoices(picks)) } }
+      ]
+      if (!inQueue) out.push({ text: "Add picked to queue (" + picks.length + ")", off: !picks.length, act: function() { WinampEngine.enqueue(picks) } })
+      out.push(null,
         { text: "Add local files…", off: WinampLibrary.picking, act: function() { root.pickFiles("files") } },
         { text: "Add local folder…", off: WinampLibrary.picking, act: function() { root.pickFiles("folder") } },
         { text: "Add YouTube link…", off: !WinampLibrary.youtube, act: function() { if (root.view !== "pl") root.go("pl"); root.ask("link") } }
-      ]
+      )
+      return out
     })
     if (which === "rem") return openMenu(from, function() {
       var picks = root.view === "pl" ? root.chosen : [], waiting = root.undoCount, out = []

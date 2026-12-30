@@ -24,6 +24,16 @@ WinampFrame {
     height: root.height - root.head - root.foot
     id: inside
 
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.RightButton
+      onPressed: function(mouse) {
+        if (!root.model) return
+        var at = mapToItem(null, mouse.x, mouse.y)
+        root.model.openNowPlayingMenu(at.x, at.y)
+      }
+    }
+
     Item {
       id: cover
       readonly property real side: Math.floor((root.wide ? parent.height : Math.min(parent.height - Skin.wpx(24), parent.width - Skin.wpx(52))) * Skin.dpr) / Skin.dpr
