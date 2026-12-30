@@ -774,15 +774,63 @@ def search_anywhere(queries, source, limit):
     return {"type": "track", "queries": queries, "source": source, "tracks": rows, "problems": wrong}, table(rows, lambda row: "(%s) %s" % (SOURCES[row["source"]], row["uri"])) + "".join("\n%s: %s" % (SOURCES[where], text) for where, text in wrong.items())
 
 
+class ScanProgress:
+    """One rewriting line on a terminal, in the same green heading style as omarchy update.
+    Silent when stderr is not a terminal, and when the command was asked for JSON."""
+
+    frames = "|/-\\"
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.live = stream.isatty()
+        self.frame = 0
+        self.width = 0
+
+    def start(self):
+        if self.live:
+            self.stream.write("\033[32m\nScanning music\033[0m\n")
+            self.stream.flush()
+
+    def __call__(self, news):
+        if not self.live:
+            return
+        phase = news.get("phase") or "reading"
+        path = str(news.get("path") or "")
+        if phase == "looking":
+            text = "%d found" % int(news.get("found") or 0)
+        else:
+            text = "%d found · %d read of %d" % (int(news.get("found") or 0), int(news.get("done") or 0), int(news.get("total") or 0))
+        room = max(20, (shutil.get_terminal_size((80, 20)).columns - len(text) - 6))
+        if len(path) > room:
+            path = "…" + path[-(room - 1):]
+        line = "%s  %s%s" % (self.frames[self.frame % len(self.frames)], text, (" · " + path) if path else "")
+        self.frame += 1
+        self.stream.write("\r\033[K" + line)
+        self.stream.flush()
+        self.width = len(line)
+
+    def close(self):
+        if self.live and self.width:
+            self.stream.write("\r\033[K")
+            self.stream.flush()
+
+
 def do_local_scan(args, base):
-    with shelf() as kept:
-        if args.folder:
-            library.add_folder(kept, args.folder)
-        folders = library.folders(kept)
-        if not folders:
-            raise MusicError("There is no music folder yet. Name one: %s local scan FOLDER" % APP)
-        said = library.scan(kept)
-        folders = library.folders(kept)
+    progress = None if getattr(args, "json", False) else ScanProgress(sys.stderr)
+    if progress:
+        progress.start()
+    try:
+        with shelf() as kept:
+            if args.folder:
+                library.add_folder(kept, args.folder)
+            folders = library.folders(kept)
+            if not folders:
+                raise MusicError("There is no music folder yet. Name one: %s local scan FOLDER" % APP)
+            said = library.scan(kept, tell=progress)
+            folders = library.folders(kept)
+    finally:
+        if progress:
+            progress.close()
     tell_player()
     return dict(said, folders=folders), "%d songs, %d read, %d gone, in %s s\n%s" % (said["count"], said["read"], said["gone"], said["seconds"], "\n".join("  %s  (%d songs%s)" % (one["path"], one["count"], "" if one["there"] else ", not there right now") for one in folders))
 

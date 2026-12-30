@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/omamp-library.py: files on this computer, mixed playlists, likes and YouTube links, with
 a made-up music folder and a made-up yt-dlp; and the commands of the command line that use it."""
-import glob, importlib.util, json, os, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, wave
+import glob, importlib.util, json, os, pty, select, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, wave
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMMAND = next(ROOT + "/scripts/" + name for name in ("omamp", "omamp") if os.path.exists(ROOT + "/scripts/" + name))
@@ -88,6 +88,16 @@ class Files(Case):
             self.assertEqual(library.scan(self.base)["read"], 1)
         os.remove(extra)
         self.assertEqual((library.scan(self.base)["gone"], library.local_count(self.base)), (1, 9))
+
+    def test_scan_progress(self):
+        news = []
+        said = library.scan(self.base, library.add_folder(self.base, self.music), news.append)
+        self.assertEqual(said["count"], 9)
+        self.assertTrue(any(one.get("phase") == "looking" and one.get("found") for one in news))
+        reading = [one for one in news if one.get("phase") == "reading" and one.get("done")]
+        self.assertTrue(reading)
+        self.assertEqual(reading[-1]["done"], reading[-1]["total"])
+        self.assertTrue(reading[-1]["path"].startswith(self.music))
 
     def test_drive_unplugged(self):
         self.scan()
@@ -279,6 +289,40 @@ class Command(Case):
         self.assertIn("music folder", self.run_("local", "scan", code=1)["error"])
         self.assertEqual(self.run_("local", "scan", self.music)["count"], 9)
         self.assertEqual((len(self.run_("local", "list", "--limit", "4")["tracks"]), self.run_("local", "list")["total"]), (4, 9))
+        # JSON stays JSON: no progress heading on stdout or stderr.
+        again = subprocess.run([COMMAND, "local", "scan", "--db", self.dir + "/history.db", "--json"], capture_output=True, text=True, env=dict(os.environ, OMAMP_SHELL=self.shell))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(json.loads(again.stdout)["count"], 9)
+        self.assertNotIn("Scanning music", again.stdout + again.stderr)
+        # A pipe is not a terminal, so the plain summary is the only output.
+        plain = subprocess.run([COMMAND, "local", "scan", "--db", self.dir + "/history.db"], capture_output=True, text=True, env=dict(os.environ, OMAMP_SHELL=self.shell))
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertIn("songs", plain.stdout)
+        self.assertEqual(plain.stderr, "")
+        # On a terminal the scan draws a rewriting progress line, then the summary.
+        master, slave = pty.openpty()
+        shown = subprocess.Popen([COMMAND, "local", "scan", self.music, "--db", self.dir + "/history.db"], stdout=subprocess.PIPE, stderr=slave, text=True, env=dict(os.environ, OMAMP_SHELL=self.shell, TERM="xterm"))
+        os.close(slave)
+        drawn = b""
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.2)
+            if ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                drawn += chunk
+            elif shown.poll() is not None:
+                break
+        out, _ = shown.communicate(timeout=10)
+        os.close(master)
+        self.assertEqual(shown.returncode, 0, out)
+        self.assertIn("Scanning music", drawn.decode("utf-8", "replace"))
+        self.assertIn("found", drawn.decode("utf-8", "replace"))
+        self.assertIn("songs", out)
         self.assertIn(["control", "library", ""], self.asked())
         found = self.run_("search", "neon", "--source", "all")
         self.assertEqual(([one["source"] for one in found["tracks"]], list(found["problems"])), (["local"] * 3 + ["youtube"] * 3, ["spotify"]))

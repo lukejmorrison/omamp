@@ -242,20 +242,29 @@ def is_sound(path):
     return path.lower().endswith(SOUND) and not os.path.basename(path).startswith("._")
 
 
-def walk(root, stop=None):
+def walk(root, stop=None, tell=None):
     """Music files below a folder. Links to folders are not followed, so no loop has an end to find."""
     count = 0
+    told = 0.0
     for where, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(one for one in dirs if not one.startswith("."))
+        if tell and time.monotonic() - told > 0.15:
+            tell({"phase": "looking", "found": count, "done": 0, "total": count, "path": where})
+            told = time.monotonic()
         for one in sorted(files):
             path = os.path.join(where, one)
             if is_sound(path) and os.path.isfile(path):
                 yield path
                 count += 1
+                if tell and (count == 1 or count % 25 == 0 or time.monotonic() - told > 0.15):
+                    tell({"phase": "looking", "found": count, "done": 0, "total": count, "path": path})
+                    told = time.monotonic()
                 if count >= MOST_FILES:
                     return
         if stop and stop():
             return
+    if tell:
+        tell({"phase": "looking", "found": count, "done": 0, "total": count, "path": root})
 
 
 def probe(path):
@@ -381,10 +390,13 @@ def index(base, paths, tell=None):
         if known.get(uri_of(path)) != (stat.st_mtime, stat.st_size):
             todo.append(path)
     if not todo:
+        if tell:
+            tell({"phase": "reading", "found": len(paths), "done": 0, "total": 0, "path": ""})
         return 0
-    done, ready, last = 0, [], time.monotonic()
+    done, ready, last, told = 0, [], time.monotonic(), 0.0
     with concurrent.futures.ThreadPoolExecutor(max(2, min(12, (os.cpu_count() or 4) // 2))) as pool:
-        for work in concurrent.futures.as_completed([pool.submit(read_file, path) for path in todo]):
+        jobs = {pool.submit(read_file, path): path for path in todo}
+        for work in concurrent.futures.as_completed(jobs):
             done += 1
             try:
                 ready.append(work.result())
@@ -393,8 +405,9 @@ def index(base, paths, tell=None):
             if len(ready) >= 200 or time.monotonic() - last > 0.7:
                 keep(base, ready)
                 ready, last = [], time.monotonic()
-                if tell:
-                    tell({"done": done, "total": len(todo)})
+            if tell and (done == 1 or done == len(todo) or time.monotonic() - told > 0.1):
+                tell({"phase": "reading", "found": len(paths), "done": done, "total": len(todo), "path": jobs[work]})
+                told = time.monotonic()
     keep(base, ready)
     # A song without a picture takes the one its album has.
     base.execute("""UPDATE local_tracks SET art_path=(SELECT o.art_path FROM local_tracks o WHERE o.art_path<>'' AND o.album=local_tracks.album AND o.artist=local_tracks.artist LIMIT 1)
@@ -410,9 +423,11 @@ def scan(base, only=None, tell=None):
     for root in roots:
         if os.path.isdir(root):
             looked.append(root)
-            paths += walk(root)
+            paths += walk(root, tell=tell)
     paths = list(dict.fromkeys(paths))
     there = {uri_of(path) for path in paths}
+    if tell:
+        tell({"phase": "reading", "found": len(paths), "done": 0, "total": len(paths), "path": ""})
     read = index(base, paths, tell)
     gone = []
     for root in looked:
