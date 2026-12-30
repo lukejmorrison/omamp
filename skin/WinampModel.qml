@@ -80,7 +80,7 @@ Item {
     if (kind === "mix") return mixedSongs
     // Your likes from elsewhere first, then Spotify's.
     if (kind === "liked") return WinampLibrary.likes.length ? WinampLibrary.likes.concat(service.savedTracks) : service.savedTracks
-    if (kind === "queue") return WinampEngine.session ? WinampEngine.upcoming : service.queue
+    if (kind === "queue") return WinampEngine.session ? WinampEngine.upcoming : WinampEngine.queueHidden ? [] : service.queue
     if (own) return kind === "h-top" ? WinampHistory.played : kind === "h-recent" ? WinampHistory.recent : WinampHistory.rated
     if (kind === "episodes") return service.savedEpisodes
     if (kind === "detail") return artist ? service.artistSongs : service.detailItems
@@ -496,13 +496,13 @@ Item {
     if (term === "" || tubeTerm === term) return
     tubeTerm = term
     tubeLoading = true
-    tubeAsk = WinampLibrary.ask(link ? { "do": "yt-look", url: link } : { "do": "yt-search", text: term, limit: 12 }, function(ok, data, error) {
+    tubeAsk = WinampLibrary.ask(link ? { "do": "yt-look", url: link, quality: WinampLibrary.quality } : { "do": "yt-search", text: term, limit: 12 }, function(ok, data, error) {
       root.tubeAsk = 0
       root.tubeLoading = false
       root.tubeError = ok ? "" : error
       if (!ok) return
       if (!link) root.tubeFound = data
-      else if (data.kind === "song") root.tubeFound = [data.song]
+      else if (data.kind === "song") { WinampEngine.sound(data); root.tubeFound = [data.song] }
       else { root.tubeFound = data.song ? [data.song] : []; WinampEngine.offer = data }
     })
   }
@@ -534,6 +534,8 @@ Item {
 
   // --- playing ------------------------------------------------------------------
   readonly property bool playing: !!panel && panel.shownPlaying
+  // It can be heard: what dances to the song waits for this.
+  readonly property bool sounding: playing && !(player && player.loading === true)
   readonly property bool hasTrack: !!player && !!(player.title || player.lastPlayedItem)
   readonly property var idle: player ? player.lastPlayedItem : null
   readonly property string title: Api.idleMediaText(player ? player.title : "", idle, "name", "")
@@ -571,6 +573,8 @@ Item {
     }
     // A YouTube playlist asks what to do with it on top of the lower window.
     function onOfferChanged() { if (WinampEngine.offer) root.showOffer() }
+    // And while a link is looked at, that window says so.
+    function onAskingChanged() { if (WinampEngine.asking && root.active) root.showOffer() }
   }
   function showOffer() {
     if (view === "set") go("pl")
@@ -770,7 +774,7 @@ Item {
     WinampEngine.nextOffer()
     if (what === "song") WinampEngine.receive([offer.song], offer.how || "idle")
     else if (what === "play") WinampEngine.playList(offer.tracks, 0, "")
-    else if (what === "queue") WinampEngine.receive(offer.tracks, typeof offer.how === "function" ? offer.how : "queue")
+    else if (what === "queue") WinampEngine.receive(offer.tracks, typeof offer.how === "function" ? offer.how : "queue", true)
     else if (what === "save") keepList(offer.title, offer.tracks, "youtube", offer.url)
   }
   function keepList(name, tracks, kind, url, then) {
@@ -781,11 +785,45 @@ Item {
       if (then) then(made)
     })
   }
-  function addHere(songs, playlist) {
+  // Spotify's playlists hold only Spotify's songs. A song from elsewhere goes into a copy of the
+  // playlist kept here, made the first time and used again after that.
+  property var copying: ({})
+  function copyOf(playlist) { return WinampLibrary.playlists.find(function(one) { return one.sourceUrl === playlist.uri }) || null }
+  function addToCopy(songs, playlist) {
+    var uri = String(playlist.uri), name = String(playlist.name || "Playlist"), have = copyOf(playlist)
+    if (copying[uri]) { copying[uri] = copying[uri].concat(songs); return }
+    if (have) { addHere(songs, have, name); return }
+    copying[uri] = songs.slice()
+    WinampEngine.say("Copying “" + name + "” from Spotify…")
+    collect("/playlists/" + encodeURIComponent(String(playlist.id)) + "/items", true, [], function(tracks, wrong) {
+      if (wrong) { delete root.copying[uri]; WinampEngine.problem(wrong); return }
+      var first = root.copying[uri], count = first.length
+      WinampLibrary.ask({ "do": "create", name: name.slice(0, 90) + " (mixed)", tracks: tracks.concat(first).map(WinampEngine.bare), kind: "mixed", url: uri }, function(ok, made, error) {
+        if (!ok) { delete root.copying[uri]; WinampEngine.problem(error); return }
+        WinampEngine.say("Added to mixed copy of “" + name + "”")
+        WinampLibrary.refresh(function() {
+          var late = root.copying[uri].slice(count)
+          delete root.copying[uri]
+          if (late.length) root.addHere(late, made, name)
+        })
+      })
+    })
+  }
+  // Every song of a Spotify playlist, page after page; done(songs, what went wrong).
+  function collect(path, first, had, done) {
+    service.apiAction("GET", path, first ? { limit: 50 } : null, null, "", function(ok, data) {
+      if (!ok || !data || !Array.isArray(data.items)) { done([], "Spotify does not share the songs of this playlist, so it cannot be copied"); return }
+      var page = Api.normalizePage(data, function(one) { return Api.normalizeTrack(one, 96) }), all = had.concat(page.items)
+      if (page.next && all.length >= 10000) done([], "This playlist is too large to copy")
+      else if (page.next) root.collect(page.next, false, all, done)
+      else done(all, "")
+    })
+  }
+  function addHere(songs, playlist, copied) {
     undos = []
     WinampLibrary.ask({ "do": "add", id: playlist.id, tracks: songs.map(WinampEngine.bare) }, function(ok, line, error) {
       if (!ok) { WinampEngine.problem(error); return }
-      WinampEngine.say("Added " + (songs.length === 1 ? songs[0].name : songs.length + " songs") + " to “" + line.name + "”")
+      WinampEngine.say(copied ? "Added to mixed copy of “" + copied + "”" : "Added " + (songs.length === 1 ? songs[0].name : songs.length + " songs") + " to “" + line.name + "”")
       WinampLibrary.refresh()
       if (root.mixed && root.mixed.id === line.id) root.loadMixed()
     })
@@ -801,9 +839,11 @@ Item {
   property var adding: []
   function addTo(items, playlist) {
     if (playlist.own) { addHere(items, playlist); return }
+    if (!allSpotify(items)) { addToCopy(items, playlist); return }
     adding = adding.concat(items.map(function(song) { return { song: song, playlist: playlist } }))
     addNext()
   }
+  function allSpotify(songs) { return songs.every(function(song) { return WinampLibrary.sourceOf(song) === "spotify" }) }
   function addNext() {
     if (!service || service.playlistActionBusy || !adding.length) return
     var job = adding[0]
@@ -874,6 +914,8 @@ Item {
     namingSongs = songs || null
     naming = true
   }
+  // Changed my mind.
+  function cancelNaming() { naming = false; namingSongs = null }
   function create(name) {
     var value = String(name || "").trim()
     if (!value) return
@@ -962,11 +1004,11 @@ Item {
   function playlistChoices(songs) {
     var entry = function(playlist) { return { text: playlist.name, act: function() { root.addTo(songs, playlist) } } }
     return function() {
-      // Your own take songs from anywhere; Spotify's take only its own.
+      // Your own take songs from anywhere; Spotify's take only its own, so others go into a copy.
       var out = [{ text: "New playlist…", act: function() { if (root.view !== "pl" && root.view !== "lib") root.go("lib"); root.ask("playlist", songs) } }].concat(WinampLibrary.playlists.map(entry))
-      if (!root.connected || !songs.every(function(song) { return WinampLibrary.sourceOf(song) === "spotify" })) return out
-      var theirs = root.service.editablePlaylists().map(entry)
-      return out.concat([null], theirs.length ? theirs : [{ text: root.service.playlistsLoading ? "Loading your playlists…" : "You have no Spotify playlist to add to", off: true }])
+      if (!root.connected) return out
+      var copies = !root.allSpotify(songs), theirs = (copies ? root.service.playlists : root.service.editablePlaylists()).map(entry)
+      return out.concat(copies && theirs.length ? [null, { text: "Spotify playlists (into a mixed copy)", off: true }] : [null], theirs.length ? theirs : [{ text: root.service.playlistsLoading ? "Loading your playlists…" : "You have no Spotify playlist to add to", off: true }])
     }
   }
   function songMenu(song, index) {
@@ -986,7 +1028,7 @@ Item {
       if (root.editable && root.view === "pl") {
         out.push(null)
         out.push({ text: many ? "Remove " + songs.length + " songs" + (inQueue ? " from queue" : " from playlist") : inQueue ? "Remove from queue" : "Remove from playlist", act: function() { root.remove(songs) } })
-        if (inQueue) out.push({ text: "Clear queue", off: !root.songs.length, act: function() { root.clearQueue() } })
+        if (inQueue) out.push({ text: "Clear queue", off: !WinampEngine.clearable, act: function() { root.clearQueue() } })
         out.push({ text: "Move up", off: !root.canMove(song, -1), act: function() { root.move(song, -1) } })
         out.push({ text: "Move down", off: !root.canMove(song, 1), act: function() { root.move(song, 1) } })
       } else if (inLiked) {
@@ -1090,13 +1132,14 @@ Item {
       var picks = root.view === "pl" ? root.chosen : [], waiting = root.undoCount, out = []
       if (root.view === "pl" && root.kind === "queue") {
         out.push({ text: "Remove picked (" + picks.length + ")", off: !picks.length || !root.editable, act: function() { root.remove(picks) } })
-        out.push({ text: "Clear queue" + (root.songs.length ? " (" + root.songs.length + ")" : ""), off: !root.songs.length || !root.editable, act: function() { root.clearQueue() } })
       } else if (root.view !== "pl" || !root.editable) {
         out.push({ text: root.view !== "pl" ? "Open a playlist or queue to remove songs" : root.kind === "liked" ? "Remove picked from Liked Songs (" + picks.length + ")" : "This list cannot be changed here",
           off: root.kind !== "liked" || root.view !== "pl" || !picks.length, act: function() { picks.forEach(function(song) { if (WinampEngine.isLiked(song)) WinampEngine.toggleLiked(song) }) } })
       } else {
         out.push({ text: "Remove picked (" + picks.length + ")", off: !picks.length, act: function() { root.remove(picks) } })
       }
+      // The queue can be cleared from any page.
+      out.push({ text: "Clear queue (" + (WinampEngine.clearable || "empty") + ")", off: !WinampEngine.clearable, act: function() { root.clearQueue() } })
       if (waiting) out.push(null, { text: "Undo remove (" + waiting + ")", act: root.undo })
       return out
     })
@@ -1114,7 +1157,7 @@ Item {
       var out = [{ text: "New playlist…", act: function() { root.go("lib"); root.ask("playlist") } }], thing = root.view === "pl" ? root.item : null
       if (root.view === "pl" && root.kind === "queue") {
         out.push({ text: "Save queue as playlist…", off: !WinampEngine.wholeQueue().length, act: function() { root.ask("queue") } })
-        out.push({ text: "Clear queue", off: !root.songs.length || !root.editable, act: function() { root.clearQueue() } })
+        out.push({ text: "Clear queue", off: !WinampEngine.clearable, act: function() { root.clearQueue() } })
       }
       if (root.connected) out.push({ text: "New Spotify playlist…", act: function() { root.go("lib"); root.ask("spotify") } })
       if (root.view === "pl") {
@@ -1205,7 +1248,7 @@ Item {
     if (k === Qt.Key_Escape) {
       if (lyricsPrompt) dropLyrics()
       else if (stageFull) stageFull = false
-      else if (naming) naming = false
+      else if (naming) cancelNaming()
       else if (WinampEngine.offer || WinampEngine.asking) WinampEngine.forget()
       else if (filtering) { filtering = false; filter = "" }
       else if (!goBack()) {

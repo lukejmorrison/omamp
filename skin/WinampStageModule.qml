@@ -76,7 +76,7 @@ WinampFrame {
         visible: inside.visible && root.visible && root.pictured
         anchors.fill: parent
         mode: root.picture
-        playing: !!root.model && root.model.active && root.model.playing
+        playing: !!root.model && root.model.active && root.model.sounding
       }
 
       WinampKaraoke {
@@ -84,7 +84,7 @@ WinampFrame {
         visible: inside.visible && root.mode === "lyrics-vis" && synced && lines.length > 0
         anchors.fill: parent
         words: root.words
-        running: !!root.model && root.model.playing
+        running: !!root.model && root.model.sounding
       }
 
       Flickable {

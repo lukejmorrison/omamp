@@ -40,9 +40,14 @@ Item {
   property bool parked: false
   readonly property int first: parked ? at : at + 1
   readonly property int upcomingCount: session ? entries.length - first : 0
-  readonly property var upcoming: !session ? [] : entries.slice(first, first + 1000).map(function(one, i) { return root.placed(one.song, root.first + i) })
+  readonly property var upcoming: !session ? [] : entries.slice(first, first + 1000).map(function(one, i) {
+    var song = root.placed(one.song, root.first + i)
+    song.entryKey = one.k
+    song.byHand = one.by === "queue"
+    return song
+  })
   function placed(song, place) { var out = ({}); for (var name in song) out[name] = song[name]; out.playlistPosition = place; return out }
-  function bare(song) { var out = ({}); for (var name in song) if (name !== "playlistPosition") out[name] = song[name]; return out }
+  function bare(song) { var out = ({}); for (var name in song) if (["playlistPosition", "entryKey", "byHand"].indexOf(name) < 0) out[name] = song[name]; return out }
 
   readonly property string khz: here && WinampLocalEngine.samplerate > 0 ? String(Math.floor(WinampLocalEngine.samplerate / 1000)) : "44"
 
@@ -52,6 +57,24 @@ Item {
   function say(text) { note = text; noteEnd.restart() }
   function problem(text) { say(text); noteTick++ }
   Timer { id: noteEnd; interval: 6000; onTriggered: root.note = "" }
+  // What is being waited for, for as long as it takes.
+  readonly property int askedLeft: linkQueue.length + (asking ? 1 : 0)
+  readonly property string busy: asking ? askedLeft > 1 ? "Checking YouTube (" + askedLeft + " left)" : "Checking YouTube link" : slow ? "Loading song" : ""
+  property bool slow: false
+  readonly property bool fetching: here && !over && WinampLocalEngine.loading
+  onFetchingChanged: { slowly.stop(); slow = false; if (fetching) slowly.start() }
+  Timer { id: slowly; interval: 400; onTriggered: root.slow = root.fetching }
+  // The songs that were queued last, for a moment: the list points at them.
+  property var landed: ({})
+  signal queuedNow(int key)
+  Timer { id: landedEnd; interval: 6000; onTriggered: root.landed = ({}) }
+  function land(list) {
+    var map = ({})
+    list.forEach(function(one) { map[one.k] = true })
+    landed = map
+    landedEnd.restart()
+    queuedNow(list[0].k)
+  }
 
   // --- starting -----------------------------------------------------------------
   // Plays a list from one of its songs. Says no when Spotify can do it alone.
@@ -75,6 +98,8 @@ Item {
     tail = null
     flow = []
     given = []
+    untidy = false
+    cleared = ""
     failures = 0
     over = parked = false
     if (shuffle && list.length > 1) {
@@ -130,7 +155,7 @@ Item {
     WinampLibrary.ask({ "do": "songs", uris: [uri] }, function(ok, data) {
       if (!ok || !data[uri] || !root.current || root.current.uri !== uri) return
       var list = root.entries.slice()
-      list[root.at] = { song: data[uri], by: list[root.at].by, k: list[root.at].k, o: list[root.at].o }
+      list[root.at] = { song: data[uri], by: list[root.at].by, k: list[root.at].k, o: list[root.at].o, hand: list[root.at].hand }
       root.entries = list
     })
   }
@@ -141,6 +166,8 @@ Item {
     if (next >= entries.length) {
       if (repeatMode !== "context" || auto && sleepAfter === "context" || !entries.length) { if (auto) finish(); return }
       if (shuffle && entries.length > 2) entries = mixed(entries)
+      else if (untidy) entries = inOrder(entries)
+      untidy = false
       next = 0
     }
     if (handBack(next)) return
@@ -300,18 +327,20 @@ Item {
     // Somebody started Spotify: the last one to press play is heard.
     function onPlayingChanged() {
       var s = root.service
+      if (s.playing && root.queueHidden && root.clearHidden()) return
       if (root.here && s.playing && WinampLocalEngine.playing && Date.now() - root.hushed > 7000 && (!s.useRemotePlayback || s.remotePlaybackIsLocal)) root.letGo()
     }
-    function onPendingPlaybackSerialChanged() { if (!root.mine && root.session) root.letGo() }
+    function onPendingPlaybackSerialChanged() { if (!root.mine) root.cleared = ""; if (!root.mine && root.session) root.letGo() }
     function onSleepEndsAtChanged() { root.setSleep() }
   }
 
   // --- the queue --------------------------------------------------------------------
-  // Songs to play after this one and after those queued before them. True when the queue is here.
-  function enqueue(songs) {
+  // A song or a few play next, after those queued before them. A whole list goes behind everything
+  // that was chosen, but before what Spotify goes on with by itself.
+  function enqueue(songs, whole) {
     songs = songs.filter(function(song) { return song && song.uri })
     if (!songs.length) return
-    var word = songs.length === 1 ? "Added to queue" : songs.length + " songs added to queue"
+    var all = whole === true || songs.length > 10, by = all ? "list" : "queue"
     if (!session) {
       if (songs.every(function(song) { return WinampLibrary.sourceOf(song) === "spotify" })) {
         if (!canSpotify) { problem("Connect Spotify in SET to play this song"); return }
@@ -320,16 +349,34 @@ Item {
       }
       if (!join()) {
         // Nothing plays: the first song waits, ready.
-        begin(songs.map(function(song) { return root.make(song, "queue") }), 0, "")
+        begin(songs.map(function(song) { return root.make(song, by) }), 0, "")
         over = parked = true
-        say(word)
+        tellPlace(songs, 0)
+        land(entries)
         return
       }
     }
-    var list = entries.slice(), place = first
-    while (place < list.length && (list[place].by === "queue" || list[place].by === "spotify" && given.indexOf(list[place].song.uri) >= 0)) place++
-    entries = list.slice(0, place).concat(songs.map(function(song) { return root.make(song, "queue") }), list.slice(place))
-    say(word)
+    var list = entries.slice(), place = first, fresh = songs.map(function(song) { return root.make(song, by) })
+    if (all) {
+      place = list.length
+      while (place > first && list[place - 1].by === "spotify" && given.indexOf(list[place - 1].song.uri) < 0) place--
+      if (shuffle) fresh = mixed(fresh)
+    } else while (place < list.length && (list[place].by === "queue" || list[place].by === "spotify" && given.indexOf(list[place].song.uri) >= 0)) place++
+    entries = list.slice(0, place).concat(fresh, list.slice(place))
+    tellPlace(songs, place)
+    land(fresh)
+  }
+  function tellPlace(songs, place) {
+    var at = place - first + 1, what = songs.length === 1 ? songs[0].name : songs.length + " songs"
+    say(at === 1 ? "Queued next \u00b7 " + what : songs.length === 1 ? "Added to queue (#" + at + ") \u00b7 " + what : what + " added to queue (#" + at + "-" + (at + songs.length - 1) + ")")
+  }
+  // Plays these now and keeps the queue behind them.
+  function playInFront(songs) {
+    var place = first, fresh = songs.map(function(song) { return root.make(song, "queue") })
+    entries = entries.slice(0, place).concat(fresh, entries.slice(place))
+    failures = 0
+    at = place
+    go()
   }
   // Takes the queue over from Spotify while it plays on.
   function join() {
@@ -381,10 +428,21 @@ Item {
     say(indices.length === 1 ? "Removed from queue" : indices.length + " songs removed from queue")
     return { entries: old, parked: false, fromSpotify: true }
   }
+  // How many songs "Clear queue" would take away.
+  readonly property int clearable: session ? upcomingCount : canSpotify && !queueHidden ? (service.queue || []).length : 0
+  // Spotify's queue cannot be taken over while nothing plays there. It is hidden then, and really
+  // left out as soon as Spotify plays on.
+  property string cleared: ""
+  readonly property bool queueHidden: !session && cleared !== "" && cleared === queueSign()
+  function queueSign() { return service && service.queue ? service.queue.map(function(song) { return song ? song.uri : "" }).join() : "" }
   function clearQueue() {
+    if (clearable <= 0) return null
     if (!session) {
-      if (!canSpotify || !service || !service.hasMedia || !(service.queue || []).length) return null
-      if (!join()) return null
+      if (!join()) {
+        cleared = queueSign()
+        say("Queue cleared")
+        return { hidden: true }
+      }
       var spOld = entries.slice()
       tail = null
       flow = current ? [current.uri] : []
@@ -398,13 +456,20 @@ Item {
       say("Queue cleared")
       return { entries: parkedOld, parked: true }
     }
-    if (upcomingCount <= 0) return null
     var old = entries.slice(), oldTail = tail, oldFlow = flow.slice()
     tail = null
     flow = current ? [current.uri] : []
     entries = entries.slice(0, at + 1)
     say("Queue cleared")
     return { entries: old, parked: false, tail: oldTail, flow: oldFlow }
+  }
+  function clearHidden() {
+    cleared = ""
+    if (!join()) return false
+    tail = null
+    flow = [current.uri]
+    entries = entries.slice(0, at + 1)
+    return true
   }
   function moveSpotify(index, way) {
     if (session || !join()) return
@@ -414,6 +479,7 @@ Item {
   }
   function putBack(kept) {
     if (!kept) return false
+    if (kept.hidden) { cleared = ""; return true }
     if (!session && kept.parked) { begin(kept.entries, 0, ""); entries = kept.entries; at = 0; over = parked = true; return true }
     if (!session || !entry) return false
     if (kept.parked && parked) { entries = kept.entries; at = 0; return true }
@@ -445,15 +511,36 @@ Item {
     if (shuffle === on) return
     shuffle = on
     if (!session || !entry) return
-    var now = entry, hand = entries.slice(at + 1).filter(function(one) { return one.by === "queue" }), rest = entries.filter(function(one, i) { return i > root.at && one.by !== "queue" })
-    if (on) entries = entries.slice(0, at + 1).concat(hand, mixed(rest))
-    else {
-      var line = entries.filter(function(one) { return hand.indexOf(one) < 0 }).sort(function(a, b) { return a.o - b.o }), place = line.indexOf(now)
-      entries = line.slice(0, place + 1).concat(hand, line.slice(place + 1))
-      at = place
+    // Only what is still to come moves, and all of it stays: a song from the end of a list does not
+    // take the songs before it out of the queue.
+    var head = entries.slice(0, first), next = entries.slice(first)
+    var own = next.filter(function(one) { return one.by !== "spotify" }), theirs = next.filter(function(one) { return one.by === "spotify" })
+    if (on) {
+      // What Spotify goes on with stays last, unless there is nothing else to mix.
+      if (own.length < 2 && theirs.length) { own = next; theirs = []; tail = null; flow = [current.uri] }
+      var before = own
+      own = mixed(own)
+      for (var i = 0; i < 8 && own.length > 1 && own.every(function(one, n) { return one === before[n] }); i++) own = mixed(own)
+      own = own.map(function(one) { return one.by === "queue" ? { song: one.song, by: "list", k: one.k, o: one.o, hand: true } : one })
+      say(own.length > 1 ? "Shuffle on \u00b7 " + own.length + " songs mixed" : "Shuffle on")
+    } else {
+      own = inOrder(own.map(function(one) { return one.hand ? { song: one.song, by: "queue", k: one.k, o: one.o } : one }))
+      theirs = inOrder(theirs)
+      untidy = true
+      say("Shuffle off \u00b7 back in order")
     }
+    entries = head.concat(own, theirs)
   }
-  function cycleRepeat() { repeatMode = repeatMode === "off" ? "context" : repeatMode === "context" ? "track" : "off" }
+  // The songs already played keep the order they were played in, until the list starts again.
+  property bool untidy: false
+  // Those put in by hand first, the rest as the list had them.
+  function inOrder(list) {
+    return list.slice().sort(function(a, b) { return (a.by === "queue" ? 0 : 1) - (b.by === "queue" ? 0 : 1) || a.o - b.o || a.k - b.k })
+  }
+  function cycleRepeat() {
+    repeatMode = repeatMode === "off" ? "context" : repeatMode === "context" ? "track" : "off"
+    say(repeatMode === "track" ? "Repeat one \u00b7 this song plays again and again" : repeatMode === "context" ? "Repeat all" : "Repeat off")
+  }
 
   // --- sleep --------------------------------------------------------------------------
   property string sleepAfter: ""
@@ -483,10 +570,12 @@ Item {
     }, function(news) { root.say("Reading " + news.done + " of " + news.total + "…") })
   }
   readonly property bool idle: !(session ? (face.playing || face.loading) : service && service.playing === true)
-  function receive(songs, how) {
+  function receive(songs, how, whole) {
     if (typeof how === "function") how(songs)
+    // Songs that wait in the queue are kept.
+    else if (how === "idle" && idle && upcomingCount > 0) playInFront(songs)
     else if (how === "play" || how === "idle" && idle) { if (!playList(songs, 0, "")) { playSpotifyList(songs) } }
-    else enqueue(songs)
+    else enqueue(songs, whole)
   }
   function playSpotifyList(songs) {
     if (!canSpotify) { problem("Connect Spotify in SET to play this song"); return }
@@ -514,7 +603,7 @@ Item {
       else if (/^omamp:playlist:\d+$/.test(one)) WinampLibrary.ask({ "do": "playlist", id: one }, answer(function(data) { return data.tracks.map(root.bare) }))
       else if (WinampLibrary.link(one) || /^yt:[A-Za-z0-9_-]{11}$/.test(one)) {
         if (!WinampLibrary.youtube) bad("YouTube is off in SET.")
-        else WinampLibrary.ask({ "do": "yt-look", url: one[2] === ":" ? "https://www.youtube.com/watch?v=" + one.slice(3) : one }, answer(function(data) { return data.kind === "playlist" ? data.tracks : [data.song] }))
+        else WinampLibrary.ask({ "do": "yt-look", url: one[2] === ":" ? "https://www.youtube.com/watch?v=" + one.slice(3) : one, quality: WinampLibrary.quality }, answer(function(data) { root.sound(data); return data.kind === "playlist" ? data.tracks : [data.song] }))
       } else if ((match = /^spotify:(track|episode):([A-Za-z0-9]{1,64})$/.exec(one))) {
         if (!root.canSpotify) bad("Spotify is not connected.")
         else root.service.apiAction("GET", "/" + match[1] + "s/" + match[2], null, null, "", function(ok, data) {
@@ -531,6 +620,8 @@ Item {
   // A link: one song goes where `how` says; a playlist asks first, in the playlist window.
   // Multiple links pasted back-to-back wait in order so rapid-fire pastes never drop earlier links.
   property var offer: null
+  // Its first song is looked up while the question stands, so PLAY NOW starts at once.
+  onOfferChanged: { var one = offer ? offer.song || offer.tracks[0] : null; if (one) { WinampLocalEngine.warm(); WinampLocalEngine.prepare(one.uri) } }
   property var offerQueue: []
   property var linkQueue: []
   property bool asking: false
@@ -538,19 +629,19 @@ Item {
   function takeLink(url, how) {
     if (!WinampLibrary.youtube) { problem("YouTube is off in SET"); return }
     linkQueue = linkQueue.concat([{ url: url, how: how }])
-    var total = linkQueue.length + (asking ? 1 : 0)
+    if (how === "idle" && idle) WinampLocalEngine.warm()
     if (!asking) pumpLink()
-    else say("Queued link (" + total + " reading)…")
   }
+  // Looking at a link to one song also told where its sound is.
+  function sound(data, quality) { if (data && data.song) WinampLocalEngine.seed(data.song.uri, data.stream, quality || WinampLibrary.quality) }
   function pumpLink() {
     if (asking || !linkQueue.length) return
     var job = linkQueue[0]
     linkQueue = linkQueue.slice(1)
     var turn = ++askSerial
     asking = true
-    var left = linkQueue.length
-    say(left ? "Asking YouTube (" + (left + 1) + " left)…" : "Asking YouTube…")
-    WinampLibrary.ask({ "do": "yt-look", url: job.url }, function(ok, data, error) {
+    var quality = WinampLibrary.quality
+    WinampLibrary.ask({ "do": "yt-look", url: job.url, quality: quality }, function(ok, data, error) {
       if (turn !== root.askSerial) return
       root.asking = false
       if (!ok) {
@@ -560,12 +651,8 @@ Item {
         if (root.offer) root.offerQueue = root.offerQueue.concat([data])
         else root.offer = data
       } else {
-        var was = root.idle
+        root.sound(data, quality)
         root.receive([data.song], job.how)
-        if (typeof job.how !== "function") {
-          if (job.how === "idle" && was) root.say("Playing " + data.song.name)
-          else root.say("Queued " + data.song.name)
-        }
       }
       if (root.linkQueue.length) root.pumpLink()
     })
@@ -574,6 +661,8 @@ Item {
     if (offerQueue.length) { offer = offerQueue[0]; offerQueue = offerQueue.slice(1) }
     else offer = null
   }
+  // Leaves the links that are still being looked at; a question that is already there stays.
+  function stopAsking() { askSerial++; asking = false; linkQueue = []; say("Stopped checking") }
   function forget() { askSerial++; asking = false; linkQueue = []; offer = null; offerQueue = [] }
 
   // --- likes, whoever has the song ---------------------------------------------------------
@@ -611,7 +700,8 @@ Item {
     readonly property var pendingRemoteSeek: own || !s ? null : s.pendingRemoteSeek
     readonly property bool sonosControlAvailable: false
     readonly property bool playing: own ? WinampLocalEngine.playing && !root.over : !root.over && !!s && s.playing
-    readonly property bool loading: own && WinampLocalEngine.loading
+    // Asked to play, but still silent: nothing dances to it yet.
+    readonly property bool loading: own && WinampLocalEngine.loading && !root.over
     readonly property string title: own ? String(song.name || "") : root.onSpotify && root.over || !s ? String(song && song.name || "") : s.title
     readonly property string artist: own ? String(song.subtitle || "") : s ? s.artist : ""
     readonly property string album: own ? String(song.album || "") : s ? s.album : ""
@@ -667,7 +757,12 @@ Item {
       else if (WinampLocalEngine.loaded) { root.hush(); WinampLocalEngine.play() }
       else root.go()
     }
-    function next() { root.failures = 0; root.step(false) }
+    function next() {
+      var was = root.entry
+      root.failures = 0
+      root.step(false)
+      if (root.repeatMode === "track" && root.session && root.current && root.entry !== was) root.say("Repeat one \u00b7 now on " + root.current.name)
+    }
     function previous() {
       root.failures = 0
       if (root.over || positionSeconds > 3.5 || root.at <= 0) { if (root.over) root.go(); else seekSeconds(0) }

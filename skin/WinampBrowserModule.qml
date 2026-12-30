@@ -31,8 +31,20 @@ WinampFrame {
     || (settings.item ? settings.item.typing : false)
 
   function letGo() { list.forceActiveFocus() }
+  // The line that asks for a name; a press anywhere else takes the question back (WinampAway).
+  readonly property alias nameZone: nameLine
   // Where a song comes from, where a list has more than one kind.
   readonly property var signs: ({ spotify: "\uf1bc", local: "\uDB80\uDE4B", youtube: "\uDB81\uDDC3" })
+
+  // The signs come from different fonts with different edges; each is set by the middle of its ink.
+  component Ink: TextMetrics { font.family: Skin.family; font.pixelSize: Skin.wfont(12) }
+  Ink { id: inkSpotify; text: root.signs.spotify }
+  Ink { id: inkLocal; text: root.signs.local }
+  Ink { id: inkYoutube; text: root.signs.youtube }
+  function inkMiddle(source) {
+    var one = source === "spotify" ? inkSpotify : source === "local" ? inkLocal : inkYoutube
+    return one.tightBoundingRect.x + one.tightBoundingRect.width / 2
+  }
 
   // --- what stands in the list, from top to bottom ----------------------------
   function pairs(out, items) {
@@ -46,6 +58,15 @@ WinampFrame {
     for (var i = 0; i < shown.length; i += columns) out.push({ kind: "cards", items: shown.slice(i, i + columns) })
   }
   function songsOf(out, items, from) { for (var i = 0; i < items.length; i++) out.push({ kind: "song", item: items[i], at: (from || 0) + i }) }
+  // The queue: what you put in yourself, then what the list goes on with.
+  function queueOf(out, items) {
+    var mine = 0
+    while (mine < items.length && items[mine].byHand === true) mine++
+    if (mine) out.push({ kind: "head", text: "Queued by you", note: String(mine) })
+    songsOf(out, items.slice(0, mine))
+    if (mine && mine < items.length) out.push({ kind: "head", text: "Then", note: String(items.length - mine) })
+    songsOf(out, items.slice(mine), mine)
+  }
   // One source's part of what a search found; `from` is where it starts in all of it.
   function foundOf(out, id, text, items, from, all, more) {
     if (!items.length) return
@@ -59,7 +80,8 @@ WinampFrame {
     var out = [], m = model, s = service
     if (!m || !s || shaded) return out
     if (view === "pl") {
-      songsOf(out, m.list)
+      if (m.kind === "queue" && m.filter.trim() === "" && m.sort === "default") queueOf(out, m.list)
+      else songsOf(out, m.list)
       if (!m.list.length) out.push({ kind: "note", text: m.empty })
       else if (m.loading) out.push({ kind: "note", text: "Loading…" })
     } else if (view === "lib") {
@@ -279,6 +301,25 @@ WinampFrame {
     function onShown() { if (root.view !== "find") soon.run(root.letGo) }
   }
 
+  // Songs that were just queued come into sight.
+  Connections {
+    target: WinampEngine
+    // Another order: from the top.
+    function onShuffleChanged() { if (root.view === "pl" && root.model && root.model.kind === "queue") { list.wanted = 0; soon.run(function() { list.snap(list.originY) }) } }
+    function onQueuedNow(key) {
+      soon.run(function() {
+        if (root.view !== "pl" || root.shaded || !root.model || root.model.kind !== "queue") return
+        var at = root.rows.findIndex(function(row) { return row.kind === "song" && row.item.entryKey === key })
+        if (at < 0) return
+        list.wanted = 0
+        // With the line above them, when that is what stands there.
+        list.positionViewAtIndex(at, ListView.Contain)
+        if (root.rows[at - 1] && root.rows[at - 1].kind === "head") list.positionViewAtIndex(at - 1, ListView.Contain)
+        list.snap(list.contentY)
+      })
+    }
+  }
+
   component Trim: Item {
     height: root.px(7)
     clip: true
@@ -363,12 +404,13 @@ WinampFrame {
           }
         }
       }
+      Item { id: nameLine; anchors.fill: parent; visible: nameField.visible }
       WinampField {
         id: nameField
         visible: !!root.model && root.model.naming
         x: root.gap
         y: Skin.wpx(2)
-        width: parent.width - 2 * root.gap - make.width - root.gap
+        width: make.x - x - root.gap
         height: Skin.wpx(28)
         unit: root.unit
         maximumLength: root.model && root.model.namingWhat === "link" ? 2000 : 100
@@ -376,9 +418,21 @@ WinampFrame {
         onAccepted: root.model.create(text)
       }
       WinampKey {
-        id: make
+        id: undoName
         visible: nameField.visible
         x: parent.width - width - root.gap
+        y: Skin.wpx(2)
+        width: height
+        height: Skin.wpx(28)
+        unit: root.unit
+        icon: "\u00d7"
+        hint: "Cancel"
+        onClicked: root.model.cancelNaming()
+      }
+      WinampKey {
+        id: make
+        visible: nameField.visible
+        x: undoName.x - width - Skin.wpx(4)
         y: Skin.wpx(2)
         height: Skin.wpx(28)
         unit: root.unit
@@ -392,7 +446,7 @@ WinampFrame {
         x: Skin.wpx(4)
         y: Math.round((parent.height - height) / 2 * Skin.dpr) / Skin.dpr
         height: root.px(12)
-        width: root.px(26)
+        width: Math.max(root.px(26), Math.ceil(implicitWidth))
         unit: root.unit
         back: true
         label: head.songs && root.model ? ({ lib: "LIB", disc: "DISC", find: "FIND", set: "SET" })[root.model.back.view] || "LIB" : "LIB"
@@ -482,13 +536,62 @@ WinampFrame {
       }
     }
 
+    // A YouTube link is being looked at.
+    Item {
+      id: checking
+      visible: WinampEngine.asking && root.view !== "set"
+      y: head.visible ? head.y + head.height : tabs.height
+      width: parent.width
+      height: visible ? Skin.wpx(50) : 0
+      Rectangle { x: Skin.wpx(4); y: Skin.wpx(2); width: parent.width - 2 * x; height: parent.height - Skin.wpx(6); color: Skin.worn.hover; border.width: Math.max(1, Math.round(root.unit * Skin.dpr) / Skin.dpr); border.color: Skin.worn.dim }
+      WinampLine {
+        x: Skin.wpx(12)
+        y: Skin.wpx(5)
+        width: leave.x - x - root.gap
+        height: Skin.wpx(20)
+        color: Skin.worn.accent
+        text: WinampEngine.askedLeft > 1 ? "Checking YouTube link (" + WinampEngine.askedLeft + " left)…" : "Checking YouTube link…"
+      }
+      WinampLine {
+        id: leave
+        x: parent.width - width - Skin.wpx(14)
+        y: Skin.wpx(5)
+        height: Skin.wpx(20)
+        size: 16
+        color: leaveArea.containsMouse ? Skin.worn.accent : Skin.worn.dim
+        text: "\u00d7"
+        MouseArea { id: leaveArea; anchors.fill: parent; anchors.margins: -Skin.wpx(5); hoverEnabled: true; cursorShape: Qt.PointingHandCursor; Accessible.role: Accessible.Button; Accessible.name: "Stop checking"; onClicked: WinampEngine.stopAsking() }
+      }
+      // Blocks that run along, as progress was drawn in 1999. Calm: they stand still.
+      Row {
+        id: blocks
+        readonly property real each: root.px(4)
+        readonly property int count: Math.max(6, Math.floor((parent.width - Skin.wpx(24)) / (each + root.px(1))))
+        property int head: 0
+        x: Skin.wpx(12)
+        y: Skin.wpx(29)
+        spacing: root.px(1)
+        Timer { interval: 60; repeat: true; running: checking.visible && root.visible && Skin.motion; onTriggered: blocks.head = (blocks.head + 1) % blocks.count }
+        Repeater {
+          model: checking.visible ? blocks.count : 0
+          Rectangle {
+            required property int index
+            width: blocks.each
+            height: root.px(5)
+            color: Skin.worn.accent
+            opacity: !Skin.motion ? index % 2 ? .2 : .7 : (blocks.head - index + blocks.count) % blocks.count < 6 ? 1 - (blocks.head - index + blocks.count) % blocks.count * .13 : .15
+          }
+        }
+      }
+    }
+
     // A YouTube playlist that was pasted or dropped: what it is, and what to do with it.
     Item {
       id: offer
       readonly property var what: WinampEngine.offer
       readonly property bool both: !!what && !!what.song
       visible: !!what && root.view !== "set"
-      y: head.visible ? head.y + head.height : tabs.height
+      y: checking.y + checking.height
       width: parent.width
       height: visible ? Skin.wpx(62) : 0
       Rectangle { x: Skin.wpx(4); y: Skin.wpx(2); width: parent.width - 2 * x; height: parent.height - Skin.wpx(6); color: Skin.worn.hover; border.width: Math.max(1, Math.round(root.unit * Skin.dpr) / Skin.dpr); border.color: Skin.worn.dim }
@@ -576,18 +679,21 @@ WinampFrame {
         readonly property bool now: !!song && !!root.model.currentUri && song.uri === root.model.currentUri
         readonly property bool picked: !!song && root.model.picked[root.model.keyOf(song)] === true
         readonly property bool over: area.containsMouse || tools.over
-        readonly property color ink: picked ? Skin.worn.nowInk : now || over ? Skin.worn.accent : Skin.worn.listInk || Skin.worn.ink
-        Rectangle { anchors.fill: parent; color: line.picked ? Skin.worn.sel || Skin.worn.hover : Skin.worn.hover; visible: line.picked || line.over || root.under(line.slot, 0) }
+        // Queued a moment ago.
+        readonly property bool fresh: !!song && root.model.kind === "queue" && WinampEngine.landed[song.entryKey] === true
+        readonly property color ink: picked ? Skin.worn.nowInk : now || over || fresh ? Skin.worn.accent : Skin.worn.listInk || Skin.worn.ink
+        Rectangle { anchors.fill: parent; color: line.picked ? Skin.worn.sel || Skin.worn.hover : Skin.worn.hover; visible: line.picked || line.over || line.fresh || root.under(line.slot, 0) }
+        Rectangle { visible: line.fresh; width: root.px(2); height: parent.height; color: Skin.worn.gold || Skin.worn.accent }
+        Item { id: origin; visible: root.model.sources > 1; width: visible ? Skin.wpx(20) : 0 }
         WinampLine {
-          id: origin
-          visible: root.model.sources > 1
-          x: root.gap
-          width: visible ? Skin.wpx(20) : 0
+          readonly property string source: WinampLibrary.sourceOf(line.song)
+          visible: origin.visible
+          x: root.gap + Math.round((Skin.wpx(16) / 2 - root.inkMiddle(source)) * Skin.dpr) / Skin.dpr
           height: parent.height
           size: 12
           elide: Text.ElideNone
           color: line.picked ? line.ink : Skin.worn.dim
-          text: !line.song ? "" : root.signs[WinampLibrary.sourceOf(line.song)]
+          text: !line.song ? "" : root.signs[source]
         }
         WinampLine {
           x: root.gap + origin.width

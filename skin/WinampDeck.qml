@@ -7,6 +7,8 @@ Item {
   id: root
   property real unit: Skin.artUnit
   property bool playing: false
+  // The song can be heard, too: until then the lamp and the spectrum wait.
+  property bool dancing: playing
   property bool hasTrack: false
   property real progress: 0
   property int elapsedMs: 0
@@ -21,6 +23,10 @@ Item {
   property bool shaded: false
   // Words that take the song title's place for a moment.
   property string note: ""
+  // What is being waited for, as long as it takes. Dots run behind it.
+  property string busy: ""
+  property int dots: 2
+  Timer { interval: 350; repeat: true; running: root.busy !== "" && root.visible && Skin.motion; onTriggered: root.dots = (root.dots + 1) % 3 }
   property string kbps: "320"
   property string khz: "44"
   property bool mini: false
@@ -100,7 +106,7 @@ Item {
   property real turnAt: 0
   readonly property real shownVolume: turning ? turnAt : Math.max(0, Math.min(1, volume))
   readonly property int volFrame: Math.max(0, Math.min(27, Math.round(shownVolume * 27)))
-  readonly property int playStateIndex: playing ? 0 : (hasTrack ? 1 : 2)
+  readonly property int playStateIndex: dancing ? 0 : (hasTrack ? 1 : 2)
 
   Loader {
     anchors.fill: parent
@@ -220,7 +226,7 @@ Item {
         y: 43 * root.unit
         unit: root.unit
         visible: root.playing || root.hasTrack
-        playing: root.playing
+        playing: root.dancing
         opacity: root.playing ? 1 : 0.45
       }
 
@@ -233,7 +239,7 @@ Item {
         width: 154 * root.unit
         height: 7 * root.unit
         clip: true
-        readonly property string labelStr: root.hoverLabel || root.hint || root.shownNote || root.marqueeText || "OMAMP"
+        readonly property string labelStr: root.hoverLabel || root.hint || root.shownNote || (root.busy ? root.busy + "...".slice(0, root.dots + 1) : "") || root.marqueeText || "OMAMP"
         readonly property real gap: 20 * root.unit
         readonly property bool overflows: mqPrimary.implicitWidth > width + 2
         property real scrollX: 0
@@ -672,7 +678,7 @@ Item {
     id: strip
     Item {
       WinampArt { art: "w-shade"; unit: root.unit }
-      WinampBars { x: 79 * root.unit; y: 5 * root.unit; unit: root.unit; strip: true; playing: root.playing; visible: root.playing || root.hasTrack }
+      WinampBars { x: 79 * root.unit; y: 5 * root.unit; unit: root.unit; strip: true; playing: root.dancing; visible: root.playing || root.hasTrack }
       WinampWord {
         visible: root.hasTrack || root.playing
         x: 144 * root.unit - width

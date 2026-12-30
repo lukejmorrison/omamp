@@ -79,7 +79,21 @@ ShellRoot {
     function loadLibrary() { }
     function loadSidebarPlaylists() { }
     function openPlaylist(pl) { selectedPlaylist = pl }
-    function apiAction(method, path, query, body, text, callback) { var id = path.split("/").pop(); callback(true, { id: id, uri: "spotify:track:" + id, type: "track", name: "Song " + id, artists: [{ name: "Band" }], album: { name: "LP", images: [] }, duration_ms: 5000 }) }
+    property int pages: 0
+    function apiAction(method, path, query, body, text, callback) {
+      // A playlist of 120 songs in pages of 50; "hidden" is one Spotify does not share.
+      if (path.indexOf("/playlists/hidden/") === 0) { callback(false, null); return }
+      if (path.indexOf("/playlists/") >= 0) {
+        pages++
+        var from = Number((/offset=(\d+)/.exec(path) || [0, 0])[1]), items = []
+        for (var i = from; i < Math.min(120, from + 50); i++) items.push({ track: { id: "p" + i, uri: "spotify:track:p" + i, type: "track", name: "Song p" + i, artists: [{ name: "Band" }], duration_ms: 5000 } })
+        answers.push(function() { callback(true, { items: items, total: 120, next: from + 50 < 120 ? "https://api.spotify.com/v1/playlists/x/items?offset=" + (from + 50) : null }) })
+        later.start()
+        return
+      }
+      var id = path.split("/").pop(); callback(true, { id: id, uri: "spotify:track:" + id, type: "track", name: "Song " + id, artists: [{ name: "Band" }], album: { name: "LP", images: [] }, duration_ms: 5000 }) }
+    property var answers: []
+    property Timer later: Timer { interval: 30; repeat: true; onTriggered: { var one = fake.answers.shift(); if (one) one(); else stop() } }
   }
   QtObject {
     id: fakePanel
@@ -110,11 +124,19 @@ ShellRoot {
   function same(a, b, why) { check(JSON.stringify(a) === JSON.stringify(b), why + ": " + JSON.stringify(a)) }
   function near() { player.seekSeconds(Math.max(0, player.lengthSeconds - 0.8)) }
   function on(name) { return function() { return root.player.playing && root.player.title === name && root.player.positionSeconds > 0.15 } }
+  function tube(from, to) { var out = []; for (var i = from; i <= to; i++) { var n = ("00" + i).slice(-3); out.push({ uri: "yt:goodsong" + n, name: "Song " + i, subtitle: "Band " + i, type: "track", durationMs: 5000 }) } return out }
+  function names(list) { return list.map(function(one) { return one.name }) }
+  function entryOf(which) { model.barMenu(which, fakeFrom); return model.menu.items().find(function(one) { return one && one.text.indexOf("Clear queue") === 0 }) }
+  function choose(songs, name) { var one = model.playlistChoices(songs)().find(function(row) { return row && !row.off && row.text === name }); check(!!one, "a choice called " + name); one.act() }
+  // Nothing dances before there is sound.
+  property int early: 0
+  property bool waited: false
   property var songs: []
   property var kept: null
   property var got: null
   property string said: ""
   property string id0: ""
+  property double since0: 0
 
   // Each step: what to do, and what must then come true.
   readonly property var steps: [
@@ -236,7 +258,104 @@ ShellRoot {
         model.undo()
         root.same(WinampEngine.upcomingCount, 4, "undid clear mixed queue #" + n)
       }
-    }, function() { return true }]
+      root.check(root.waited && !root.early, "the bars wait for the sound: " + root.waited + " " + root.early)
+    }, function() { return true }],
+
+    // Repeat one: the song starts again by itself, twice; Next still goes on, and says so.
+    [function() { WinampEngine.letGo(); WinampEngine.playList(root.tube(1, 3), 0, ""); WinampEngine.repeatMode = "off"; model.cycleRepeat(); root.same(model.shownRepeatMode, "context", "all"); model.cycleRepeat(); root.same(model.shownRepeatMode, "track", "one") }, on("Song 1")],
+    [function() { root.near(); root.said = "" }, function() { if (root.player.positionSeconds > 4) root.said = "end"; return root.said === "end" && root.player.playing && root.player.title === "Song 1" && root.player.positionSeconds > 0.15 && root.player.positionSeconds < 2 }],
+    [function() { root.near(); root.said = "" }, function() { if (root.player.positionSeconds > 4) root.said = "end"; return root.said === "end" && root.player.playing && root.player.title === "Song 1" && root.player.positionSeconds > 0.15 && root.player.positionSeconds < 2 }],
+    [function() { root.same(WinampEngine.at, 0, "still the first"); model.deck("next"); root.check(WinampEngine.note.indexOf("Repeat one") === 0, "says so: " + WinampEngine.note) }, on("Song 2")],
+    [function() { model.cycleRepeat(); root.same(model.shownRepeatMode, "off", "off"); model.cycleRepeat(); WinampEngine.jump(2) }, on("Song 3")],
+    [function() { root.near() }, on("Song 1")],
+
+    // Shuffle mixes everything that is to come and loses nothing, however often it is turned.
+    [function() {
+      WinampEngine.letGo(); fake.playing = false; fake.currentTrackId = ""; WinampEngine.shuffle = false; fake.shuffle = false
+      WinampEngine.enqueue(root.tube(1, 50), true)
+      root.same([WinampEngine.parked, WinampEngine.upcomingCount], [true, 50], "waits")
+      WinampEngine.jump(0)
+    }, on("Song 1")],
+    [function() {
+      var straight = root.names(WinampEngine.upcoming)
+      model.toggleShuffle()
+      root.check(model.shownShuffle && WinampEngine.shuffle, "the lamp is on")
+      root.same(WinampEngine.upcomingCount, 49, "all there")
+      root.check(JSON.stringify(root.names(WinampEngine.upcoming)) !== JSON.stringify(straight), "mixed")
+      root.same(root.names(WinampEngine.upcoming).sort(), straight.slice().sort(), "the same songs")
+      // To a song of the end of the list, then straight again: the others stay.
+      var last = WinampEngine.entries.findIndex(function(one) { return one.song.name === "Song 48" })
+      WinampEngine.jump(last); var left = WinampEngine.upcomingCount
+      model.toggleShuffle()
+      root.check(!model.shownShuffle, "the lamp is off")
+      root.same(WinampEngine.upcomingCount, left, "nothing lost")
+      var order = WinampEngine.upcoming.map(function(one) { return Number(one.name.slice(5)) })
+      root.same(order, order.slice().sort(function(a, b) { return a - b }), "in order")
+      WinampEngine.enqueue([root.songs[1]])
+      for (var n = 0; n < 200; n++) {
+        model.toggleShuffle()
+        if (n % 9 === 4) root.player.next()
+        else if (n % 9 === 7) root.player.previous()
+        if (n % 5 === 0) { model.clearQueue(); model.undo() }
+        root.same(WinampEngine.entries.length, 51, "turn " + n)
+        root.same(Object.keys(WinampEngine.entries.reduce(function(map, one) { map[one.k] = 1; return map }, {})).length, 51, "each once, turn " + n)
+      }
+      model.undos = []
+    }, function() { return root.player.playing }],
+
+    // One song goes next and says where it went; a whole list goes behind; what Spotify adds stays last.
+    [function() { WinampEngine.letGo(); fake.queue = [root.track("n"), root.track("o")]; fake.start("m") }, function() { return fake.positionSeconds > 0.2 }],
+    [function() {
+      WinampEngine.enqueue(root.tube(1, 20), true)
+      root.check(WinampEngine.note.indexOf("20 songs queued") < 0 && WinampEngine.note.indexOf("20 songs") >= 0, WinampEngine.note)
+      WinampEngine.enqueue(root.tube(31, 31))
+      root.same(WinampEngine.note, "Queued next \u00b7 Song 31", "says where")
+      WinampEngine.enqueue(root.tube(32, 32))
+      root.same(WinampEngine.note, "Added to queue (#2) \u00b7 Song 32", "says where")
+      WinampEngine.enqueue(root.tube(41, 52), true)
+      var up = WinampEngine.upcoming
+      root.same(root.names([up[0], up[1], up[2], up[21], up[22], up[33], up[34], up[35]]), ["Song 31", "Song 32", "Song 1", "Song 20", "Song 41", "Song 52", "Song n", "Song o"], "places")
+      root.same([up[1].byHand, up[2].byHand, WinampEngine.landed[up[22].entryKey]], [true, false, true], "marks")
+      root.same(WinampEngine.bare(up[0]).entryKey, undefined, "marks are not kept")
+      model.toggleShuffle(); root.same(root.names(WinampEngine.upcoming.slice(34)), ["Song n", "Song o"], "Spotify's stay last")
+      model.toggleShuffle(); root.same(root.names(WinampEngine.upcoming.slice(0, 3)), ["Song 31", "Song 32", "Song 1"], "by hand first again")
+    }, function() { return true }],
+    // Pasted while a queue waits: it plays, and the queue is still there.
+    [function() { WinampEngine.letGo(); fake.playing = false; fake.currentTrackId = ""; fake.queue = []; WinampEngine.enqueue(root.tube(1, 12), true); model.pasteText("https://youtu.be/goodsong077"); root.check(WinampEngine.busy.indexOf("Checking YouTube") === 0, "says it looks: " + WinampEngine.busy) }, on("Song 77")],
+    [function() { root.same(WinampEngine.upcomingCount, 12, "kept"); root.same(WinampEngine.busy, "", "done looking") }, function() { return true }],
+    // Links left alone: nothing comes of them.
+    [function() { WinampEngine.letGo(); model.pasteText("https://youtu.be/goodsong001\nhttps://youtu.be/goodsong002"); root.same(WinampEngine.askedLeft, 2, "two"); WinampEngine.stopAsking(); root.same(WinampEngine.askedLeft, 0, "none"); root.since0 = Date.now() }, function() { return Date.now() - root.since0 > 900 }],
+    [function() { root.check(!WinampEngine.session, "nothing came") }, function() { return true }],
+
+    // "Clear queue" is there whenever something waits: on any page, for Spotify that is stopped, for a queue that waits.
+    [function() {
+      model.view = "lib"; root.check(root.entryOf("rem").off, "nothing to clear")
+      fake.queue = [root.track("q1"), root.track("q2")]; fake.currentTrackId = ""; fake.playing = false
+      ;["lib", "find", "pl"].forEach(function(view) { model.view = view; ["mix", "liked", "queue"].forEach(function(kind) { model.kind = kind; var one = root.entryOf("rem"); root.check(!one.off && one.text === "Clear queue (2)", view + " " + kind + ": " + one.text) }) })
+      root.entryOf("rem").act()
+      root.same([model.songs.length, root.entryOf("rem").off], [0, true], "cleared while Spotify is stopped")
+      model.undo(); root.same(model.songs.length, 2, "back")
+      root.entryOf("rem").act(); fake.start("q0")
+      root.same([WinampEngine.session, WinampEngine.upcomingCount], [true, 0], "really left out when it plays on")
+      WinampEngine.letGo(); fake.playing = false; fake.currentTrackId = ""
+      WinampEngine.enqueue(root.tube(1, 3)); model.view = "lib"
+      root.same(root.entryOf("rem").text, "Clear queue (3)", "waiting"); root.entryOf("rem").act()
+      root.same([WinampEngine.session, WinampEngine.clearable], [false, 2], "only Spotify's own left")
+      model.undos = []; fake.queue = []
+    }, function() { return true }],
+
+    // A YouTube song into a Spotify playlist: a copy with all its songs, made once, however fast it is asked.
+    [function() {
+      fake.playlists = [{ id: "x", uri: "spotify:playlist:x", type: "playlist", name: "Road", ownerId: "boss" }, { id: "hidden", uri: "spotify:playlist:hidden", type: "playlist", name: "Theirs", ownerId: "you" }]
+      var pure = model.playlistChoices([root.track("a")])().filter(Boolean).map(function(one) { return one.text })
+      root.check(pure.indexOf("Road") >= 0 && pure.indexOf("Theirs") < 0, "Spotify songs as before: " + JSON.stringify(pure))
+      for (var i = 1; i <= 5; i++) root.choose(root.tube(i, i), "Road")
+      root.choose(root.tube(9, 9), "Theirs")
+      root.check(WinampEngine.note.indexOf("does not share") >= 0, WinampEngine.note)
+      root.got = null
+    }, function() { return !model.copying["spotify:playlist:x"] && WinampLibrary.playlists.some(function(one) { return one.sourceUrl === "spotify:playlist:x" && one.total === 125 }) }],
+    [function() { root.same(fake.pages, 3, "read once"); root.choose([root.track("zz"), root.tube(6, 6)[0]], "Road") }, function() { var all = WinampLibrary.playlists.filter(function(one) { return one.sourceUrl === "spotify:playlist:x" }); return all.length === 1 && all[0].total === 127 && WinampEngine.note === "Added to mixed copy of “Road”" }],
+    [function() { root.same(WinampLibrary.playlists.filter(function(one) { return one.sourceUrl === "spotify:playlist:hidden" }).length, 0, "no half copy") }, function() { return true }]
   ]
 
   property int step: -1
@@ -252,6 +371,7 @@ ShellRoot {
   Timer {
     interval: 40; repeat: true; running: true
     onTriggered: {
+      if (WinampEngine.here && WinampLocalEngine.loading && model.playing) { root.waited = true; if (model.sounding) root.early++ }
       if (fake.playing && WinampLocalEngine.playing) { if (++root.both > 2) root.fail("two at once in step " + root.step) } else root.both = 0
       if (root.steps[root.step][1]()) root.go()
       else if (Date.now() - root.since > 9000) root.fail("step " + root.step + ": " + JSON.stringify([root.player ? root.player.title : "", root.player ? root.player.playing : "", root.player ? root.player.positionSeconds : "", WinampEngine.at, WinampEngine.note, WinampEngine.session, root.songs.length, root.said, root.got]))

@@ -543,6 +543,7 @@ PanelWindow {
     }
     WinampLyricsPrompt { id: lyrics; z: 100000; anchors.fill: parent; model: root.model; unit: root.unit }
     WinampMenu { id: menu; z: 100001; anchors.fill: parent; unit: root.unit; spec: root.model ? root.model.menu : null; onDone: root.model.menu = null }
+    WinampAway { anchors.fill: parent; z: 100002; model: root.model; zone: low.nameZone }
     WinampCursor { id: pointer }
   }
 }

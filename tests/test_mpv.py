@@ -64,6 +64,34 @@ class Engine(unittest.TestCase):
         self.do(do="play"); self.till(lambda one: one["t"] == "eof", 5)
         self.assertEqual([one for one in self.said if one["t"] == "error"], [])
 
+    def test_every_format(self):
+        subprocess.run([sys.executable, ROOT + "/tests/fixtures/make-music.py", self.home + "/m/formats", "formats"], check=True)
+        files = sorted(glob.glob(self.home + "/m/formats/*"))
+        self.assertEqual(len(files), 17)
+        for one in files:
+            self.load("file://" + quote(one)); self.till(lambda said: said.get("position", 0) > .05 and not said["loading"])
+
+    def test_silent_until_heard(self):
+        """Loading is over only once there is sound, and never comes back while the song runs."""
+        self.do(do="warm"); self.load("yt:goodsong001")
+        self.till(lambda one: one.get("position", 0) > .4)
+        mine = [one["loading"] for one in self.said if one.get("id") == self.serial and one["t"] == "state"]
+        self.assertEqual(mine, sorted(mine, reverse=True)); self.assertTrue(mine[0]); self.assertFalse(mine[-1])
+        self.assertTrue(all(one["position"] == 0 for one in self.said if one.get("id") == self.serial and one["loading"]))
+
+    def test_known_address(self):
+        """The link was looked at already: YouTube is not asked again. A wrong address is asked for anew, once."""
+        def asked():
+            with open(self.home + "/tube/asked") as file: return file.read().count("\n")
+        self.load("yt:goodsong050"); self.till(lambda one: one.get("position", 0) > .05)
+        with open(self.home + "/tube/bin/yt-dlp") as file: port = file.read().split("https://127.0.0.1:")[1].split("/")[0]
+        before = asked()
+        self.load("yt:goodsong051", stream={"url": "https://127.0.0.1:%s/tone.webm" % port, "agent": "test", "age": 3}); self.till(lambda one: one.get("position", 0) > .05)
+        self.assertEqual(asked(), before)
+        for number, stream in ((52, {"url": "https://127.0.0.1:%s/gone.webm" % port}), (53, {"url": "file:///etc/passwd"}), (54, {"url": "https://127.0.0.1:%s/tone.webm" % port, "age": 5000}), (55, "x"), (56, {"url": 7})):
+            before = asked(); self.load("yt:goodsong0%d" % number, stream=stream); self.till(lambda one: one.get("position", 0) > .05)
+            self.assertEqual(asked(), before + 1, stream)
+
     def test_odd_names(self):
         for name in ("odd/--help.mp3", "odd/new\nline #1 100%?.wav", "odd/$(touch pwned); rm -rf ~ `id` 'q' \"dq\".mp3", "夏祭り/01 真夜中のラムネ.opus", "夏祭り/02 りんご飴.ogg", "Lime & Soda - Counter Seat.m4a"):
             self.load(name); self.till(lambda one: one.get("position", 0) > .05)

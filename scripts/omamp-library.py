@@ -14,7 +14,7 @@ STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser(
 CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), STATE_NAME)
 VERSION = 1
 
-SOUND = (".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma", ".aiff", ".aif")
+SOUND = (".mp3", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma", ".aiff", ".aif", ".m4b", ".alac", ".mka", ".wv", ".weba", ".caf")
 LISTS = (".m3u", ".m3u8")
 COVERS = ("cover", "folder", "front", "album")
 MOST_FILES = 200000
@@ -68,6 +68,9 @@ def uri_of(path):
 
 
 def path_of(uri):
+    if isinstance(uri, str):
+        # Some file managers name this computer in the address.
+        uri = re.sub(r"^file://localhost/", "file:///", uri, flags=re.I)
     if not isinstance(uri, str) or not uri.startswith("file:///") or "\0" in uri or "%00" in uri:
         return ""
     return os.fsdecode(urllib.parse.unquote_to_bytes(uri[7:]))
@@ -558,7 +561,7 @@ def playlists(base):
 
 def playlist_line(row):
     return {"kind": "context", "type": "playlist", "own": True, "mix": row["kind"], "id": row["id"], "uri": "omamp:playlist:%d" % row["id"], "name": row["name"], "total": row["total"],
-            "sources": row["sources"], "durationMs": row["duration_ms"], "sourceUrl": row["source_url"] or "", "subtitle": "YouTube" if row["kind"] == "youtube" else "On this computer", "imageUrl": "", "externalUrl": row["source_url"] or ""}
+            "sources": row["sources"], "durationMs": row["duration_ms"], "sourceUrl": row["source_url"] or "", "subtitle": "YouTube" if row["kind"] == "youtube" else "On this computer", "imageUrl": "", "externalUrl": "" if str(row["source_url"] or "").startswith("spotify:") else row["source_url"] or ""}
 
 
 def one_playlist(base, which):
@@ -829,8 +832,13 @@ def youtube_list(name, first=""):
             "tracks": tracks, "total": whole(said.get("playlist_count")) or len(tracks)}
 
 
-def youtube_look(text):
-    """What a link stands for: one song, or a playlist with its songs."""
+# The same choices as in omamp-mpv.py.
+FORMATS = {"best": "bestaudio/best", "opus": "bestaudio[acodec=opus]/bestaudio/best", "128k": "bestaudio[ext=m4a][abr<=140]/bestaudio[abr<=140]/bestaudio/best"}
+
+
+def youtube_look(text, quality=""):
+    """What a link stands for: one song, or a playlist with its songs. With a quality, one song also
+    says where its sound is, so it can start without asking YouTube a second time."""
     link = youtube_link(text)
     if not link:
         raise LibraryError("That is not a link to a YouTube song or playlist.")
@@ -845,11 +853,18 @@ def youtube_look(text):
                 mine = next((one for one in found["tracks"] if one["uri"] == "yt:" + link["video"]), None)
                 found["song"] = mine or youtube_one(link["video"])
             return found
-    return {"kind": "song", "song": youtube_one(link["video"])}
+    out = {"kind": "song"}
+    out["song"] = youtube_one(link["video"], quality, out)
+    return out
 
 
-def youtube_one(name):
-    said = ask_youtube("--no-playlist", "--skip-download", "--print", "%(.{id,title,channel,uploader,track,artist,artists,album,duration,is_live})j", address="https://www.youtube.com/watch?v=" + name)
+def youtube_one(name, quality="", into=None):
+    sound = quality in FORMATS and into is not None
+    said = ask_youtube("--no-playlist", "--skip-download", *(["-f", FORMATS[quality]] if sound else []),
+        "--print", "%(.{id,title,channel,uploader,track,artist,artists,album,duration,is_live" + (",url,http_headers" if sound else "") + "})j", address="https://www.youtube.com/watch?v=" + name)
+    if sound and str(said.get("url") or "").startswith("https://"):
+        headers = said.get("http_headers")
+        into["stream"] = {"url": said["url"], "agent": str(headers.get("User-Agent") or "") if isinstance(headers, dict) else ""}
     found = youtube_song(said)
     if not found:
         raise LibraryError("This is private on YouTube")
@@ -920,7 +935,7 @@ WORK = {
     "delete": (lambda base, ask, tell: delete(base, ask.get("id")), False),
     "export": (lambda base, ask, tell: export(base, ask.get("id"), ask.get("path")), False),
     "like": (lambda base, ask, tell: set_like(base, ask.get("track") or {}, ask.get("on") is True), False),
-    "yt-look": (lambda base, ask, tell: youtube_look(ask.get("url")), True),
+    "yt-look": (lambda base, ask, tell: youtube_look(ask.get("url"), str(ask.get("quality") or "")), True),
     "yt-search": (lambda base, ask, tell: youtube_search(ask.get("text"), ask.get("limit") or 12), True),
     "yt-again": (lambda base, ask, tell: youtube_again(base, ask.get("id")), True),
     "tools": (lambda base, ask, tell: tools(), True),

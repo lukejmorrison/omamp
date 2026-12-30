@@ -135,7 +135,7 @@ Item {
   // --- the desktop's file chooser -------------------------------------------------
   readonly property bool picking: chooser.running
   property var picked: null
-  readonly property string sounds: "*.mp3 *.flac *.wav *.ogg *.oga *.opus *.m4a *.aac *.wma *.aiff *.aif *.m3u *.m3u8"
+  readonly property string sounds: "*.mp3 *.flac *.wav *.ogg *.oga *.opus *.m4a *.aac *.wma *.aiff *.aif *.m4b *.alac *.mka *.wv *.weba *.caf *.m3u *.m3u8"
   // what: "files", "folder" or "save"
   function pick(what, name, done) {
     if (chooser.running) return
@@ -168,7 +168,8 @@ Item {
   // The songs, folders and lists in what was dropped or pasted: file:// addresses or paths. A folder
   // can have any name, so only what is surely something else is left out; the helper looks closely.
   function paths(items) {
-    return items.map(String).filter(function(one) {
+    // Some file managers name this computer in the address.
+    return items.map(function(one) { return String(one).replace(/^file:\/\/localhost\//i, "file:///") }).filter(function(one) {
       return (one.indexOf("file:///") === 0 || one[0] === "/") && !/\.(jpe?g|png|gif|webp|svg|bmp|pdf|txt|md|zip|rar|7z|t?gz|tar|xz|zst|mp4|mkv|mov|avi|webm|html?|json|xml|exe|iso|docx?|xlsx?|pptx?|wsz|cue|log|nfo|css|js|py|sh|qml)$/i.test(one)
     })
   }

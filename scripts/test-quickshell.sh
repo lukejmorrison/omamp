@@ -652,7 +652,7 @@ if command -v mpv >/dev/null 2>&1 && command -v ffmpeg >/dev/null 2>&1; then
   sources=0
   env HOME="$test_root/sources-home" XDG_STATE_HOME="$test_root/sources-state" XDG_CACHE_HOME="$test_root/sources-cache" XDG_CONFIG_HOME="$test_root/sources-config" \
     MUSIC="$test_root/music" PATH="$test_root/tube/bin:$PATH" OMAMP_MPV_AO=null OMAMP_MPV_CA="$test_root/tube/cert.pem" QT_QPA_PLATFORM=offscreen \
-    timeout 90s qs --no-color -p "$test_root/history" > "$test_root/sources-output" 2>&1 || sources=$?
+    timeout 150s qs --no-color -p "$test_root/history" > "$test_root/sources-output" 2>&1 || sources=$?
   kill "$tube" 2>/dev/null || true
   wait "$tube" 2>/dev/null || true
   # What a singleton says while it is taken down at the end does not count.

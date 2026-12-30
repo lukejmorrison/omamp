@@ -30,22 +30,39 @@ Item {
     if (engine.processId === null) early.push(request)
     else engine.write(JSON.stringify(request) + "\n")
   }
+  function wake() {
+    if (engine.running) return
+    engine.running = true
+    send({ "do": "volume", to: volume * 100 })
+    sendEq()
+  }
+  // A song will be asked for in a moment.
+  function warm() { wake(); send({ "do": "warm" }); if (!loaded) rest.restart() }
+  // Where the sound of a YouTube song is, when looking at its link already told. Good for a while.
+  property var streams: ({})
+  function seed(uri, stream, quality) {
+    if (!stream || !stream.url) return
+    var next = ({}), old = Object.keys(streams).filter(function(one) { return one !== uri }).slice(-39)
+    old.forEach(function(one) { next[one] = root.streams[one] })
+    next[uri] = { url: stream.url, agent: stream.agent, quality: quality, at: Date.now() }
+    streams = next
+  }
+  function streamOf(uri) {
+    var one = streams[uri], age = one ? (Date.now() - one.at) / 1000 : 0
+    return one && one.quality === WinampLibrary.quality && age < 900 ? { url: one.url, agent: one.agent, age: age } : null
+  }
   function load(uri, start, paused) {
     rest.stop()
-    if (!engine.running) {
-      engine.running = true
-      send({ "do": "volume", to: volume * 100 })
-      sendEq()
-    }
+    wake()
     serial++
     loaded = loading = true
     playing = paused !== true
     position = start || 0
     duration = 0
     bitrate = samplerate = channels = 0
-    send({ "do": "load", id: serial, uri: uri, start: start || 0, paused: paused === true, quality: WinampLibrary.quality })
+    send({ "do": "load", id: serial, uri: uri, start: start || 0, paused: paused === true, quality: WinampLibrary.quality, stream: streamOf(uri) })
   }
-  function prepare(uri) { if (engine.running) send({ "do": "prepare", uri: uri, quality: WinampLibrary.quality }) }
+  function prepare(uri) { if (engine.running && !streamOf(uri)) send({ "do": "prepare", uri: uri, quality: WinampLibrary.quality }) }
   function play() { if (loaded) { playing = true; rest.stop(); send({ "do": "play" }) } }
   function pause() { if (loaded) { playing = false; send({ "do": "pause" }) } }
   function stop() { var had = loaded; loaded = loading = playing = false; serial++; if (had) send({ "do": "stop" }); rest.restart() }

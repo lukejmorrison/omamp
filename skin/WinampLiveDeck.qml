@@ -8,6 +8,8 @@ WinampDeck {
   readonly property var service: model ? model.player : null
   readonly property var panel: model ? model.panel : null
   playing: !!model && model.playing
+  dancing: !!model && model.sounding
+  busy: WinampEngine.busy
   hasTrack: !!model && model.hasTrack
   elapsedMs: Math.round((service ? service.positionSeconds : 0) * 1000)
   progress: service && service.lengthSeconds > 0 ? Math.max(0, Math.min(1, service.positionSeconds / service.lengthSeconds)) : 0

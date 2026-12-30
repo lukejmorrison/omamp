@@ -76,7 +76,7 @@ FocusScope {
       count: Math.max(1, Math.floor((parent.width - 32 * root.unit) / (16 * root.unit)))
       x: Math.round((parent.width - width) / 2 * Skin.dpr) / Skin.dpr
       y: 28 * root.unit
-      playing: root.model && root.model.playing
+      playing: root.model && root.model.sounding
     }
   }
   WinampLiveDeck {
@@ -120,7 +120,7 @@ FocusScope {
       unit: Math.max(1, Math.floor((parent.width - 40 * root.unit) / 76 / root.unit)) * root.unit
       anchors.horizontalCenter: parent.horizontalCenter
       y: parent.height - height - 16 * root.unit
-      playing: root.model && root.model.playing
+      playing: root.model && root.model.sounding
     }
   }
   WinampStageModule {
@@ -139,6 +139,7 @@ FocusScope {
   WinampDrop { height: low.visible ? root.listTop : root.height; width: root.width; unit: root.unit; model: root.model; place: "main" }
   WinampDrop { visible: low.visible; x: low.x; y: low.y; width: low.width; height: low.height; unit: root.unit; model: root.model; place: "pl" }
   WinampLyricsPrompt { model: root.model; unit: root.unit; anchors.fill: parent }
-  WinampMenu { id: menu; anchors.fill: parent; unit: root.unit; spec: root.model ? root.model.menu : null; onDone: root.model.menu = null }
+  WinampAway { anchors.fill: parent; z: 1; model: root.model; zone: low.nameZone }
+  WinampMenu { id: menu; z: 2; anchors.fill: parent; unit: root.unit; spec: root.model ? root.model.menu : null; onDone: root.model.menu = null }
   WinampCursor { id: pointer }
 }

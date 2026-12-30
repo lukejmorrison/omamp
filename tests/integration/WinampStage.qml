@@ -35,6 +35,7 @@ ShellRoot {
     property bool stageFull: false
     property bool active: true
     property bool playing: true
+    readonly property bool sounding: playing
     property string title: "Song"
     property var menu: null
     function openMenu(from, items) { menu = items() }

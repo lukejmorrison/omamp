@@ -16,6 +16,12 @@ def tone(path, seconds=4, hertz=440, tags=(), cover="", more=()):
     subprocess.run(say + list(more) + ["-ac", "2", "file:" + path], check=True)
 
 
+if sys.argv[2:] == ["formats"]:
+    # Every kind of file the player says it takes, one of each.
+    for kind, how in {"mp3": (), "wav": (), "flac": (), "ogg": ("-c:a", "libvorbis"), "oga": ("-c:a", "libopus"), "opus": ("-c:a", "libopus"), "m4a": (), "m4b": ("-f", "ipod"), "aac": (), "wma": (), "aiff": (), "aif": (),
+                      "alac": ("-c:a", "alac", "-f", "ipod"), "mka": ("-c:a", "flac"), "wv": (), "weba": ("-c:a", "libopus", "-f", "webm"), "caf": ()}.items():
+        tone("%s/Größe & 音 100%% #%s.%s" % (root, kind, kind), 2, 440, {"title": "In " + kind}, more=how)
+    sys.exit()
 os.makedirs(root, exist_ok=True)
 cover = os.path.join(root, ".cover.png")
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=600x400:rate=1", "-frames:v", "1", "file:" + cover], check=True)

@@ -38,7 +38,7 @@ if mode == "slow": time.sleep(2)
 def video(i, **more): return dict({"id": "goodsong%03d" % i, "title": "Band %d - Song %d (Official Video)" % (i, i), "channel": "Band%dVEVO" % i, "duration": 5}, **more)
 one = re.search(r"[?&]v=([\w-]{11})", address); many = re.search(r"[?&]list=([\w-]+)", address); words = re.fullmatch(r"ytsearch(\d+):(.*)", address, re.S)
 if one and one.group(1).startswith("gone"): fail("[youtube] %s: Video unavailable" % one.group(1))
-if any("http_headers" in part for part in sys.argv): print(json.dumps({"url": "https://127.0.0.1:PORT/tone.webm", "http_headers": {"User-Agent": "test"}}))
+if any("http_headers" in part for part in sys.argv): print(json.dumps(dict(video(int(one.group(1)[-3:])), url="https://127.0.0.1:PORT/tone.webm", http_headers={"User-Agent": "test", "Cookie": "x"})))
 elif words: print(json.dumps({"entries": [video(i) for i in range(1, 1 + min(3, int(words.group(1))))] + [{"id": "UCchannel", "title": "not a song"}, None]}))
 elif many and "--no-playlist" not in sys.argv:
     if many.group(1).startswith("PLgone"): fail("The playlist does not exist.")

@@ -160,6 +160,13 @@ class Finder:
         found = self.kept.get((name, quality))
         return found[1] if found and time.monotonic() - found[0] < KEEP_S else None
 
+    def told(self, name, quality, stream):
+        """The player already knows the address: it came along when the link was looked at."""
+        address, agent = stream.get("url"), stream.get("agent")
+        if isinstance(address, str) and address.startswith("https://") and len(address) < 20000:
+            with self.lock:
+                self.kept[(name, quality)] = (time.monotonic() - number(stream.get("age"), 0, 1e6), {"url": address, "http_headers": {"User-Agent": agent} if isinstance(agent, str) and agent else {}})
+
     def forget(self, name):
         with self.lock:
             for key in [key for key in self.kept if key[0] == name]:
@@ -233,6 +240,7 @@ class Player:
         self.finder = Finder(self.found)
         self.song = None          # what is asked for: { id, uri, start, paused, quality, tries }
         self.loaded = False       # mpv has it open
+        self.silent = False       # it is open, but nothing has been heard of it yet
         self.entry = -1
         self.paused = False
         self.at = self.length = 0.0
@@ -250,7 +258,7 @@ class Player:
 
     def state(self, force=False):
         song = self.song
-        now = {"t": "state", "id": song["id"] if song else 0, "playing": bool(song) and not self.paused, "loading": bool(song) and (not self.loaded or self.buffering),
+        now = {"t": "state", "id": song["id"] if song else 0, "playing": bool(song) and not self.paused, "loading": bool(song) and (not self.loaded or self.buffering or self.silent and not self.paused),
                "position": round(self.at, 2), "duration": round(self.length, 2), "bitrate": self.rate, "samplerate": self.sound.get("samplerate") or 0, "channels": self.sound.get("channel-count") or 0}
         if force or now != self.said:
             self.said = now
@@ -267,6 +275,12 @@ class Player:
         do = asked.get("do")
         if do == "load":
             self.load(asked)
+        elif do == "warm":
+            # A song is on its way: have mpv up by then.
+            try:
+                self.ready()
+            except OSError:
+                pass
         elif do == "prepare":
             name = video_id(asked.get("uri"))
             if name and not self.finder.have(name, self.quality(asked)):
@@ -306,6 +320,9 @@ class Player:
         self.loaded, self.paused, self.at, self.length = False, self.song["paused"], self.song["start"], 0.0
         self.buffering, self.rate, self.sound = False, 0, {}
         self.mpv.say("stop")
+        name, stream = video_id(self.song["uri"]), asked.get("stream")
+        if name and isinstance(stream, dict) and not self.finder.have(name, self.song["quality"]):
+            self.finder.told(name, self.song["quality"], stream)
         self.open()
 
     def open(self):
@@ -328,13 +345,17 @@ class Player:
         except OSError as error:
             self.fail(str(error))
 
-    def play(self, address, headers):
-        song = self.song
+    def ready(self):
         fresh = not self.mpv.link
         self.mpv.start()
         if fresh:
             self.filter = self.turning = None
             self.mpv.say("set_property", "volume", self.volume)
+
+    def play(self, address, headers):
+        song = self.song
+        self.ready()
+        self.silent = True
         self.put_filter()
         options = {"start": "%.3f" % song["start"], "pause": "yes" if song["paused"] else "no"}
         agent = headers.get("User-Agent") if isinstance(headers, dict) else None
@@ -419,6 +440,9 @@ class Player:
         elif kind == "file-loaded" and self.song:
             self.loaded, self.buffering = True, False
             self.state(True)
+        elif kind == "playback-restart" and self.song and self.loaded and self.silent:
+            self.silent = False
+            self.state(True)
         elif kind == "end-file" and self.song and news.get("playlist_entry_id") == self.entry:
             self.ended(news)
 
@@ -466,6 +490,8 @@ class Player:
             def told(answer):
                 if self.song is song and self.loaded and isinstance(answer.get("data"), (int, float)):
                     self.at = max(0.0, float(answer["data"]))
+                    if self.at > song["start"] + 0.2:
+                        self.silent = False
                     self.state()
             self.mpv.say("get_property", "time-pos", then=told)
 

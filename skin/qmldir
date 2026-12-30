@@ -43,6 +43,7 @@ WinampField 1.0 WinampField.qml
 WinampFrame 1.0 WinampFrame.qml
 WinampMenu 1.0 WinampMenu.qml
 WinampDrop 1.0 WinampDrop.qml
+WinampAway 1.0 WinampAway.qml
 WinampBars 1.0 WinampBars.qml
 WinampModel 1.0 WinampModel.qml
 WinampLiveDeck 1.0 WinampLiveDeck.qml

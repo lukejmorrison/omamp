@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/omamp-library.py: files on this computer, mixed playlists, likes and YouTube links, with
 a made-up music folder and a made-up yt-dlp; and the commands of the command line that use it."""
-import glob, importlib.util, json, os, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unittest, wave
+import glob, importlib.util, json, os, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, wave
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMMAND = next(ROOT + "/scripts/" + name for name in ("omamp", "omamp") if os.path.exists(ROOT + "/scripts/" + name))
@@ -111,6 +111,20 @@ class Files(Case):
         self.assertEqual(library.take(self.base, ["/etc/passwd", "http://x/y.mp3", self.music + "/odd/notes.txt", self.music + "/odd/broken.mp3", self.music + "/no/such.mp3"])["tracks"], [])
         self.assertEqual(len(library.take(self.base, [self.music + "/Neon"])["tracks"]), 3)
 
+    def test_every_format(self):
+        """Dropped as file managers write it: percent signs, other alphabets, and with this computer's name."""
+        folder = self.home + "/formats"
+        subprocess.run([sys.executable, ROOT + "/tests/fixtures/make-music.py", folder, "formats"], check=True)
+        files = sorted(glob.glob(folder + "/*"))
+        self.assertEqual({os.path.splitext(one)[1] for one in files}, set(library.SOUND))
+        for front in ("file://", "file://localhost", "file://LOCALHOST"):
+            said = library.take(self.base, [front + urllib.parse.quote(one) for one in files])
+            self.assertEqual((len(said["tracks"]), said["skipped"]), (len(library.SOUND), 0), front)
+            self.assertEqual([one["uri"] for one in said["tracks"]], ["file://" + urllib.parse.quote(one) for one in files])
+        # (A bare .aac holds no length: it is an estimate.)
+        for one in said["tracks"]: self.assertTrue(1900 <= one["durationMs"] <= (2600 if one["path"].endswith(".aac") else 2200), one)
+        self.assertEqual(library.take(self.base, ["file://elsewhere" + files[0]])["tracks"], [])
+
     def test_foolish_folders(self):
         for path in ("/", self.music + "/nowhere", "relative/../../..x"):
             with self.assertRaises(library.LibraryError): library.add_folder(self.base, path)
@@ -201,6 +215,13 @@ class YouTube(Case):
     def test_song_and_playlist(self):
         song = library.youtube_look("https://youtu.be/goodsong003")["song"]
         self.assertEqual((song["name"], song["subtitle"], song["durationMs"]), ("Song 3", "Band 3", 5000))
+        # With a quality, the same question also brings the sound; and only what is needed to fetch it.
+        self.assertNotIn("stream", library.youtube_look("https://youtu.be/goodsong003"))
+        found = library.youtube_look("https://youtu.be/goodsong003", "best")
+        self.assertEqual((found["song"], found["stream"]["agent"], sorted(found["stream"])), (song, "test", ["agent", "url"]))
+        copy = library.create(self.base, "Mine (mixed)", [song], "mixed", "spotify:playlist:abc")
+        self.assertEqual((copy["sourceUrl"], copy["externalUrl"]), ("spotify:playlist:abc", ""))
+        library.delete(self.base, copy["id"])
         both = library.youtube_look("https://www.youtube.com/watch?v=goodsong002&list=PLabc123456")
         self.assertEqual((len(both["tracks"]), both["song"]["uri"], both["total"]), (4, "yt:goodsong002", 5))
         self.assertNotIn("\n", both["title"])

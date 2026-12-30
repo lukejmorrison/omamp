@@ -1170,6 +1170,8 @@ BarWidget {
           kbps: root.spotify ? String(root.spotify.bitrateKbps) : "320"
           khz: WinampEngine.khz
           playing: root.shownPlaying
+          dancing: playing && !(root.spotify && root.spotify.loading === true)
+          busy: WinampEngine.busy
           hasTrack: !!(root.spotify && (root.spotify.title || root.spotify.lastPlayedItem))
           elapsedMs: Math.round((root.spotify ? root.spotify.positionSeconds : 0) * 1000)
           progress: root.spotify && root.spotify.lengthSeconds > 0
