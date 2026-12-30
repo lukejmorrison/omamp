@@ -41,8 +41,64 @@ ShellRoot {
     function seekSeconds(value) { positionSeconds = value }
     function addToQueue(item) { asked.push(["queue", item.id]); queue = [item].concat(queue) }
     function loadPlaybackState() { }
+    property var playlists: []
+    property var playlistItems: []
+    property var selectedPlaylist: null
+    property var savedTracks: []
+    property bool savedTracksLoaded: true
+    property string savedTracksNext: ""
+    property var savedEpisodes: []
+    property string savedEpisodesNext: ""
+    property string playlistItemsNext: ""
+    property string detailNext: ""
+    property string artistSongsNext: ""
+    property var detailItem: null
+    property var detailItems: []
+    property var artistSongs: []
+    property string currentUserId: "boss"
+    property int savedUrisRevision: 0
+    property bool savedTracksLoading: false
+    property bool savedEpisodesLoading: false
+    property bool queueLoading: false
+    property bool playlistItemsLoading: false
+    property bool artistSongsLoading: false
+    property bool detailLoading: false
+    property bool playlistsLoading: false
+    property bool searchLoading: false
+    property string searchQuery: ""
+    property string searchResultQuery: ""
+    property string searchError: ""
+    property var searchLoadedTypes: ({})
+    function searchItems() { return [] }
+    function playlistEditable(pl) { return !!pl && pl.type === "playlist" && pl.ownerId === currentUserId }
+    function playlistOwned(pl) { return playlistEditable(pl) }
+    function editablePlaylists() { return playlists.filter(playlistEditable) }
+    function isSaved(song) { return !!song && savedTracks.some(function(one) { return one.uri === song.uri }) }
+    function toggleSaved(song) { savedTracks = isSaved(song) ? savedTracks.filter(function(one) { return one.uri !== song.uri }) : [song].concat(savedTracks); savedUrisRevision++ }
+    function loadQueue() { }
+    function loadLibrary() { }
+    function loadSidebarPlaylists() { }
+    function openPlaylist(pl) { selectedPlaylist = pl }
     function apiAction(method, path, query, body, text, callback) { var id = path.split("/").pop(); callback(true, { id: id, uri: "spotify:track:" + id, type: "track", name: "Song " + id, artists: [{ name: "Band" }], album: { name: "LP", images: [] }, duration_ms: 5000 }) }
   }
+  QtObject {
+    id: fakePanel
+    property var service: fake
+    property bool opened: true
+    property bool winampOn: true
+    property bool accountConnected: fake.accountConnected
+    property string currentTab: "queue"
+    property string searchText: ""
+    property string libraryType: "tracks"
+    property bool shownPlaying: WinampEngine.player ? WinampEngine.player.playing : false
+    property var winampRemovals: null
+    property string restoredPlaylistId: ""
+    function chooseTab(t) { currentTab = t }
+    function togglePlayback() { WinampEngine.player.togglePlayback() }
+    function activateMedia() { }
+  }
+  WinampModel { id: model; panel: fakePanel }
+  Item { id: fakeFrom; width: 20; height: 20 }
   Timer {
     interval: 100; repeat: true; running: fake.playing
     onTriggered: { fake.positionSeconds += 0.1; if (fake.positionSeconds >= fake.lengthSeconds) fake.next() }
@@ -100,7 +156,80 @@ ShellRoot {
     // Somebody starts Spotify elsewhere: that is heard, and the song from here stops.
     [function() { WinampEngine.hushed = 0; fake.start("z") }, function() { return !WinampEngine.session && !WinampLocalEngine.playing && fake.playing }],
     // Songs that are all gone do not go round for ever.
-    [function() { fake.playing = false; WinampEngine.playList(["x", "y", "z"].map(function(one) { return { uri: "file:///nowhere/" + one + ".mp3", name: one, type: "track" } }), 0, ""); WinampEngine.repeatMode = "context" }, function() { return WinampEngine.failures === 3 && WinampEngine.over }]
+    [function() { fake.playing = false; WinampEngine.playList(["x", "y", "z"].map(function(one) { return { uri: "file:///nowhere/" + one + ".mp3", name: one, type: "track" } }), 0, ""); WinampEngine.repeatMode = "context" }, function() { return WinampEngine.failures === 3 && WinampEngine.over }],
+
+    // Queue remove & clearQueue on a pure Spotify queue + undo, and on a mixed queue + undo.
+    [function() {
+      WinampEngine.letGo()
+      fake.accountConnected = true
+      fake.queue = [root.track("q1"), root.track("q2"), root.track("q3")]
+      fake.start("q0")
+      model.view = "pl"; model.kind = "queue"
+      root.check(model.editable, "Spotify queue is editable")
+      var qItems = model.songMenu(fake.queue[1], 1)()
+      var qLabels = qItems.filter(Boolean).map(function(one) { return one.text })
+      root.check(qLabels.indexOf("Remove from queue") >= 0 && qLabels.indexOf("Remove from queue") <= 4, "queue right-click has Remove near top: " + JSON.stringify(qLabels))
+      root.check(qLabels.indexOf("Clear queue") >= 0 && qLabels.indexOf("Clear queue") <= 5, "queue right-click has Clear queue: " + JSON.stringify(qLabels))
+      root.check(qLabels.indexOf("Add to queue") < 0, "queue menu skips redundant Add to queue")
+      model.picked = ({})
+      model.barMenu("rem", fakeFrom)
+      var remItems = model.menu.items()
+      var clearEntry = remItems.find(function(one) { return one && one.text.indexOf("Clear queue") === 0 })
+      root.check(!!clearEntry && !clearEntry.off, "REM menu has enabled Clear queue with 0 picked")
+      // Remove single song from Spotify queue -> stays removed; undo -> returns to Spotify.
+      model.remove([fake.queue[1]])
+      root.same(WinampEngine.upcoming.map(function(one) { return one.name }), ["Song q1", "Song q3"], "removed q2 from Spotify queue")
+      model.undo()
+      root.check(!WinampEngine.session, "undo restored pure Spotify queue")
+      // Clear entire Spotify queue via REM -> 0 upcoming; undo -> back to Spotify.
+      model.clearQueue()
+      root.same(WinampEngine.upcomingCount, 0, "cleared Spotify queue")
+      model.undo()
+      root.check(!WinampEngine.session, "undo restored cleared Spotify queue")
+      // Editable playlist (mixed & owned Spotify) + Liked Songs right-click menus all show Remove near top.
+      var ownedPl = { id: "p1", uri: "spotify:playlist:p1", type: "playlist", name: "Mine", ownerId: "boss" }
+      fake.selectedPlaylist = ownedPl
+      fake.playlistItems = [root.track("q1")]
+      model.kind = "playlist"
+      var plLabels = model.songMenu(fake.playlistItems[0], 0)().filter(Boolean).map(function(one) { return one.text })
+      root.check(plLabels.indexOf("Remove from playlist") >= 0 && plLabels.indexOf("Remove from playlist") <= 4, "owned Spotify playlist has Remove near top: " + JSON.stringify(plLabels))
+      model.mixed = { id: "1", uri: "omamp:playlist:1", name: "My Mix", own: true }
+      model.mixedSongs = [WinampEngine.placed(root.track("q1"), 0)]
+      model.kind = "mix"
+      var mixLabels = model.songMenu(model.mixedSongs[0], 0)().filter(Boolean).map(function(one) { return one.text })
+      root.check(mixLabels.indexOf("Remove from playlist") >= 0 && mixLabels.indexOf("Remove from playlist") <= 4, "mixed playlist has Remove near top: " + JSON.stringify(mixLabels))
+      fake.savedTracks = [root.track("q1")]
+      model.kind = "liked"
+      var likedLabels = model.songMenu(fake.savedTracks[0], 0)().filter(Boolean).map(function(one) { return one.text })
+      root.check(likedLabels.indexOf("Remove from Liked Songs") >= 0 && likedLabels.indexOf("Remove from Liked Songs") <= 4, "liked songs has Remove near top: " + JSON.stringify(likedLabels))
+    }, function() { return true }],
+
+    // Rapid-fire paste of 5 valid YouTube links + 1 unavailable link in the middle while idle:
+    // #1 plays, unavailable link reports error without stalling, #2-#5 queue in exact FIFO order.
+    [function() {
+      WinampEngine.letGo()
+      fake.playing = false
+      fake.currentTrackId = ""
+      model.view = "pl"; model.kind = "queue"
+      model.pasteText("https://youtu.be/goodsong001")
+      model.pasteText("https://youtu.be/gone0000001")
+      model.pasteText("https://youtu.be/goodsong002")
+      model.pasteText("https://youtu.be/goodsong003\nhttps://youtu.be/goodsong004")
+      model.pasteText("https://youtu.be/goodsong005")
+    }, function() {
+      return !WinampEngine.asking && WinampEngine.linkQueue.length === 0 && WinampEngine.session && WinampEngine.wholeQueue().length === 5
+    }],
+    [function() {
+      root.same(WinampEngine.wholeQueue().map(function(one) { return one.uri }),
+        ["yt:goodsong001", "yt:goodsong002", "yt:goodsong003", "yt:goodsong004", "yt:goodsong005"], "rapid-fire 5 YouTube links in exact FIFO order")
+      // Clear the mixed queue and undo it, 10x back-to-back stress.
+      for (var n = 0; n < 10; n++) {
+        model.clearQueue()
+        root.same(WinampEngine.upcomingCount, 0, "cleared mixed queue #" + n)
+        model.undo()
+        root.same(WinampEngine.upcomingCount, 4, "undid clear mixed queue #" + n)
+      }
+    }, function() { return true }]
   ]
 
   property int step: -1

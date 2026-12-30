@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import "."
 import "../Api.js" as Api
 
@@ -147,7 +148,8 @@ Item {
   readonly property string name: kind === "liked" ? "Liked Songs" : kind === "queue" ? "Queue" : kind === "local" ? "Local Music"
     : kind === "episodes" ? "Saved Episodes" : kind === "h-top" ? "Top Played" : kind === "h-recent" ? "Recently Played" : kind === "h-rated" ? "Top Rated" : item ? String(item.name || "") : "Playlist"
   readonly property int count: kind === "queue" && WinampEngine.session ? WinampEngine.upcomingCount : item && !artist && kind !== "mix" && item.total > songs.length ? item.total : songs.length
-  readonly property bool editable: kind === "mix" ? !!item : kind === "queue" ? WinampEngine.session : kind === "playlist" && !!item && service.playlistEditable(item)
+  readonly property bool queueEditable: kind === "queue" && (WinampEngine.session || connected && !!service && service.hasMedia && (service.queue || []).length > 0)
+  readonly property bool editable: kind === "mix" ? !!item : kind === "queue" ? queueEditable : kind === "playlist" && !!item && !!service && (service.currentUserId, service.playlistEditable(item))
   readonly property string empty: !service ? "Spotify is unavailable." : loading ? "Loading…"
     : filter.trim() !== "" ? "No songs match “" + filter.trim() + "”."
     : kind === "local" ? (WinampLibrary.scanning ? WinampLibrary.scanNote || "Looking for music…" : WinampLibrary.folders.length ? "No music in your folders yet. ADD brings in songs, or drop them here."
@@ -728,10 +730,36 @@ Item {
     function onTakingChanged() { if (!WinampEngine.taking) Qt.callLater(root.arrived) }
   }
   function arrived() { if (showQueue && active && WinampEngine.session && !(view === "pl" && kind === "queue")) openSongs("queue"); showQueue = false }
-  function paste() {
-    var text = String(Quickshell.clipboardText || ""), link = WinampLibrary.link(text)
-    if (link) { WinampEngine.takeLink(link, into("idle")); return }
-    var files = WinampLibrary.paths(text.split(/[\r\n]+/).filter(function(line) { return line !== "" && line[0] !== "#" }).slice(0, 2000))
+  property bool pasteQueued: false
+  Process {
+    id: clipRead
+    command: ["sh", "-c", "out=$(wl-paste --no-newline --type text/plain 2>/dev/null); if [ -n \"$out\" ]; then printf '%s' \"$out\"; else wl-paste --no-newline --type text/uri-list 2>/dev/null || wl-paste --no-newline 2>/dev/null; fi"]
+    stdout: StdioCollector { id: clipOut }
+    onExited: function(code) {
+      var text = code === 0 && clipOut.text ? String(clipOut.text) : String(Quickshell.clipboardText || "")
+      root.pasteText(text)
+      if (root.pasteQueued) {
+        root.pasteQueued = false
+        clipRead.running = true
+      }
+    }
+  }
+  function paste(overrideText) {
+    if (typeof overrideText === "string") { pasteText(overrideText); return }
+    if (clipRead.running) { pasteQueued = true; return }
+    clipRead.running = true
+  }
+  function pasteText(text) {
+    var raw = String(text || "").trim()
+    if (!raw) { WinampEngine.say("Copy a YouTube link or a song first"); return }
+    var lines = raw.split(/[\r\n]+/).map(function(line) { return line.trim() }).filter(function(line) { return line !== "" && line[0] !== "#" })
+    var links = lines.map(WinampLibrary.link).filter(function(one) { return one !== "" })
+    if (links.length) {
+      var how = into("idle")
+      links.forEach(function(link) { WinampEngine.takeLink(link, how) })
+      return
+    }
+    var files = WinampLibrary.paths(lines.slice(0, 2000))
     if (files.length) bring(files, into("queue"))
     else WinampEngine.say("Copy a YouTube link or a song first")
   }
@@ -739,7 +767,7 @@ Item {
     var offer = WinampEngine.offer
     if (!offer) return
     if (what === "all") { WinampEngine.offer = Object.assign({}, offer, { song: null }); return }
-    WinampEngine.offer = null
+    WinampEngine.nextOffer()
     if (what === "song") WinampEngine.receive([offer.song], offer.how || "idle")
     else if (what === "play") WinampEngine.playList(offer.tracks, 0, "")
     else if (what === "queue") WinampEngine.receive(offer.tracks, typeof offer.how === "function" ? offer.how : "queue")
@@ -785,8 +813,21 @@ Item {
   function remove(items) {
     if (!editable || !items.length) return
     if (kind === "queue") {
-      var kept = WinampEngine.takeOut(items.map(function(song) { return song.playlistPosition }))
-      canUndo(function() { WinampEngine.putBack(kept) })
+      var kept = null
+      if (WinampEngine.session) {
+        kept = WinampEngine.takeOut(items.map(function(song) { return song.playlistPosition }))
+      } else {
+        var q = service ? (service.queue || []) : [], indices = []
+        items.forEach(function(song) {
+          var idx = q.indexOf(song)
+          if (idx < 0 && song && song.uri) {
+            for (var i = 0; i < q.length; i++) if (q[i] && q[i].uri === song.uri && indices.indexOf(i) < 0) { idx = i; break }
+          }
+          if (idx >= 0 && indices.indexOf(idx) < 0) indices.push(idx)
+        })
+        if (indices.length) kept = WinampEngine.takeOutSpotify(indices)
+      }
+      if (kept) canUndo(function() { WinampEngine.putBack(kept) })
       picked = ({})
       return
     }
@@ -794,6 +835,12 @@ Item {
     if (!removals) return
     items.forEach(function(song) { root.removals.add(song, root.item) })
     picked = ({})
+  }
+  function clearQueue() {
+    var kept = WinampEngine.clearQueue()
+    if (!kept) return
+    picked = ({})
+    canUndo(function() { WinampEngine.putBack(kept) })
   }
   function removeHere(items) {
     var list = mixed, before = mixedSongs.map(WinampEngine.bare), gone = ({})
@@ -873,7 +920,14 @@ Item {
       } }]
   }
   function move(song, way) {
-    if (kind === "queue") { WinampEngine.move(song.playlistPosition, way); return }
+    if (kind === "queue") {
+      if (WinampEngine.session) WinampEngine.move(song.playlistPosition, way)
+      else {
+        var qi = service && service.queue ? service.queue.indexOf(song) : -1
+        if (qi >= 0) WinampEngine.moveSpotify(qi, way)
+      }
+      return
+    }
     if (kind === "mix") {
       var from = song.playlistPosition, next = mixedSongs.map(WinampEngine.bare)
       next.splice(from + way, 0, next.splice(from, 1)[0])
@@ -888,7 +942,11 @@ Item {
   }
   function canMove(song, way) {
     if (!editable || filter.trim() !== "" || sort !== "default" || removals && removals.waiting.length) return false
-    if (kind === "queue") return song.playlistPosition + way >= WinampEngine.first && song.playlistPosition + way < WinampEngine.entries.length
+    if (kind === "queue") {
+      if (WinampEngine.session) return song.playlistPosition + way >= WinampEngine.first && song.playlistPosition + way < WinampEngine.entries.length
+      var qi = service && service.queue ? service.queue.indexOf(song) : -1
+      return qi >= 0 && qi + way >= 0 && qi + way < service.queue.length
+    }
     if (kind === "mix") return song.playlistPosition + way >= 0 && song.playlistPosition + way < mixedSongs.length
     var at = service.playlistItems.indexOf(song)
     return at >= 0 && at + way >= 0 && at + way < service.playlistItems.length
@@ -912,30 +970,35 @@ Item {
     }
   }
   function songMenu(song, index) {
-    var again = menu
     return function() {
       var many = root.chosen.length > 1 && root.picked[root.keyOf(song)], songs = many ? root.chosen : [song]
       var track = song.type === "track", out = [{ text: "Play", act: function() { root.playAt(index) } }]
       var spotify = WinampLibrary.sourceOf(song) === "spotify"
-      if (track && spotify && root.connected) out.push({ text: "Start radio from this song", act: function() { root.service.startRadio(song) } })
+      var inQueue = root.view === "pl" && root.kind === "queue"
+      var inLiked = root.view === "pl" && root.kind === "liked"
       if (track || song.type === "episode") {
-        out.push({ text: many ? "Add " + songs.length + " songs to queue" : "Add to queue", act: function() { WinampEngine.enqueue(songs) } })
+        if (!inQueue) out.push({ text: many ? "Add " + songs.length + " songs to queue" : "Add to queue", act: function() { WinampEngine.enqueue(songs) } })
         out.push({ text: many ? "Add " + songs.length + " songs to playlist…" : "Add to playlist…", act: function() {
           var spot = root.lastSpot
           root.menuAt(spot.x, spot.y, root.playlistChoices(songs))
         } })
       }
-      if (track) out.push({ text: "Rate this song…", act: function() { root.menuAt(root.lastSpot.x, root.lastSpot.y, root.starChoices(song)) } })
-      out.push(null)
-      if (track && spotify && root.connected && song.artists && song.artists.length) out.push({ text: "Go to artist", act: function() { root.openItem(song.artists[0]) } })
-      if (song.albumItem) out.push({ text: "Go to album", act: function() { root.openItem(song.albumItem) } })
-      out.push({ text: WinampEngine.isLiked(song) ? "Remove from Liked Songs" : "Save to Liked Songs", act: function() { WinampEngine.toggleLiked(song) } })
       if (root.editable && root.view === "pl") {
         out.push(null)
+        out.push({ text: many ? "Remove " + songs.length + " songs" + (inQueue ? " from queue" : " from playlist") : inQueue ? "Remove from queue" : "Remove from playlist", act: function() { root.remove(songs) } })
+        if (inQueue) out.push({ text: "Clear queue", off: !root.songs.length, act: function() { root.clearQueue() } })
         out.push({ text: "Move up", off: !root.canMove(song, -1), act: function() { root.move(song, -1) } })
         out.push({ text: "Move down", off: !root.canMove(song, 1), act: function() { root.move(song, 1) } })
-        out.push({ text: many ? "Remove " + songs.length + " songs" : root.kind === "queue" ? "Remove from queue" : "Remove from playlist", act: function() { root.remove(songs) } })
+      } else if (inLiked) {
+        out.push(null)
+        out.push({ text: many ? "Remove " + songs.length + " songs from Liked Songs" : "Remove from Liked Songs", act: function() { songs.forEach(function(one) { if (WinampEngine.isLiked(one)) WinampEngine.toggleLiked(one) }) } })
       }
+      out.push(null)
+      if (!inLiked) out.push({ text: WinampEngine.isLiked(song) ? "Remove from Liked Songs" : "Save to Liked Songs", act: function() { WinampEngine.toggleLiked(song) } })
+      if (track) out.push({ text: "Rate this song…", act: function() { root.menuAt(root.lastSpot.x, root.lastSpot.y, root.starChoices(song)) } })
+      if (track && spotify && root.connected) out.push({ text: "Start radio from this song", act: function() { root.service.startRadio(song) } })
+      if (track && spotify && root.connected && song.artists && song.artists.length) out.push({ text: "Go to artist", act: function() { root.openItem(song.artists[0]) } })
+      if (song.albumItem) out.push({ text: "Go to album", act: function() { root.openItem(song.albumItem) } })
       root.linkChoices(out, song)
       return out
     }
@@ -1007,11 +1070,16 @@ Item {
     })
     if (which === "rem") return openMenu(from, function() {
       var picks = root.view === "pl" ? root.chosen : [], waiting = root.undoCount, out = []
-      if (root.view !== "pl" || !root.editable)
-        out.push({ text: root.view !== "pl" ? "Open a playlist to remove songs" : root.kind === "liked" ? "Take picked out of Liked Songs (" + picks.length + ")" : "This list cannot be changed here",
+      if (root.view === "pl" && root.kind === "queue") {
+        out.push({ text: "Remove picked (" + picks.length + ")", off: !picks.length || !root.editable, act: function() { root.remove(picks) } })
+        out.push({ text: "Clear queue" + (root.songs.length ? " (" + root.songs.length + ")" : ""), off: !root.songs.length || !root.editable, act: function() { root.clearQueue() } })
+      } else if (root.view !== "pl" || !root.editable) {
+        out.push({ text: root.view !== "pl" ? "Open a playlist or queue to remove songs" : root.kind === "liked" ? "Remove picked from Liked Songs (" + picks.length + ")" : "This list cannot be changed here",
           off: root.kind !== "liked" || root.view !== "pl" || !picks.length, act: function() { picks.forEach(function(song) { if (WinampEngine.isLiked(song)) WinampEngine.toggleLiked(song) }) } })
-      else out.push({ text: "Remove picked (" + picks.length + ")", off: !picks.length, act: function() { root.remove(picks) } })
-      if (waiting) out.push({ text: "Undo remove (" + waiting + ")", act: root.undo })
+      } else {
+        out.push({ text: "Remove picked (" + picks.length + ")", off: !picks.length, act: function() { root.remove(picks) } })
+      }
+      if (waiting) out.push(null, { text: "Undo remove (" + waiting + ")", act: root.undo })
       return out
     })
     if (which === "sel") return openMenu(from, function() {
@@ -1026,7 +1094,10 @@ Item {
     })
     openMenu(from, function() {
       var out = [{ text: "New playlist…", act: function() { root.go("lib"); root.ask("playlist") } }], thing = root.view === "pl" ? root.item : null
-      if (root.view === "pl" && root.kind === "queue") out.push({ text: "Save queue as playlist…", off: !WinampEngine.wholeQueue().length, act: function() { root.ask("queue") } })
+      if (root.view === "pl" && root.kind === "queue") {
+        out.push({ text: "Save queue as playlist…", off: !WinampEngine.wholeQueue().length, act: function() { root.ask("queue") } })
+        out.push({ text: "Clear queue", off: !root.songs.length || !root.editable, act: function() { root.clearQueue() } })
+      }
       if (root.connected) out.push({ text: "New Spotify playlist…", act: function() { root.go("lib"); root.ask("spotify") } })
       if (root.view === "pl") {
         out.push({ text: "Play this list", off: !root.list.length, act: root.playList })
@@ -1126,7 +1197,7 @@ Item {
       return true
     }
     if (k === Qt.Key_Space && plain) { deck(playing ? "pause" : "play"); return true }
-    if (k === Qt.Key_V && ctrl && !alt) { paste(); return true }
+    if ((k === Qt.Key_V && ctrl && !alt) || (k === Qt.Key_Insert && shift && !ctrl && !alt) || k === Qt.Key_Paste) { paste(); return true }
     if (k === Qt.Key_Slash && plain || k === Qt.Key_F && ctrl && view !== "pl") { go("find"); return true }
     if (k === Qt.Key_F && ctrl) { filtering = true; return true }
     if (k === Qt.Key_Comma && ctrl) { go("set"); return true }

@@ -360,11 +360,57 @@ Item {
   function jump(place) { if (place >= 0 && place < entries.length) { at = place; failures = 0; go() } }
   // Takes songs that have not played yet out. Returns what to put back.
   function takeOut(places) {
-    var old = entries, was = parked
+    var old = entries, was = parked, oldTail = tail, oldFlow = flow.slice()
+    var removedSpotify = old.some(function(one, i) { return i >= root.first && places.indexOf(i) >= 0 && one.by === "spotify" })
     entries = old.filter(function(one, i) { return i < root.first || places.indexOf(i) < 0 })
+    if (removedSpotify) {
+      tail = null
+      flow = current ? [current.uri] : []
+    }
     if (!entries.length) letGo()
     else atHome()
-    return { entries: old, parked: was }
+    return { entries: old, parked: was, tail: oldTail, flow: oldFlow }
+  }
+  function takeOutSpotify(indices) {
+    if (!indices || !indices.length || session || !join()) return null
+    var old = entries.slice()
+    tail = null
+    flow = current ? [current.uri] : []
+    var places = indices.map(function(i) { return root.first + i })
+    entries = old.filter(function(one, i) { return i < root.first || places.indexOf(i) < 0 })
+    say(indices.length === 1 ? "Removed from queue" : indices.length + " songs removed from queue")
+    return { entries: old, parked: false, fromSpotify: true }
+  }
+  function clearQueue() {
+    if (!session) {
+      if (!canSpotify || !service || !service.hasMedia || !(service.queue || []).length) return null
+      if (!join()) return null
+      var spOld = entries.slice()
+      tail = null
+      flow = current ? [current.uri] : []
+      entries = entries.slice(0, at + 1)
+      say("Queue cleared")
+      return { entries: spOld, parked: false, fromSpotify: true }
+    }
+    if (parked) {
+      var parkedOld = entries.slice()
+      letGo()
+      say("Queue cleared")
+      return { entries: parkedOld, parked: true }
+    }
+    if (upcomingCount <= 0) return null
+    var old = entries.slice(), oldTail = tail, oldFlow = flow.slice()
+    tail = null
+    flow = current ? [current.uri] : []
+    entries = entries.slice(0, at + 1)
+    say("Queue cleared")
+    return { entries: old, parked: false, tail: oldTail, flow: oldFlow }
+  }
+  function moveSpotify(index, way) {
+    if (session || !join()) return
+    tail = null
+    flow = current ? [current.uri] : []
+    move(first + index, way)
   }
   function putBack(kept) {
     if (!kept) return false
@@ -374,8 +420,12 @@ Item {
     // Songs may have played since; the ones still to come return to their places.
     var have = ({}), list = kept.entries, from = list.findIndex(function(one) { return one.k === root.entry.k })
     if (from < 0) return false
+    if (kept.fromSpotify && from === 0 && entries.slice(at + 1).every(function(one) { return one.by === "spotify" })) { letGo(); return true }
     list.forEach(function(one) { have[one.k] = 1 })
+    if (kept.tail !== undefined) tail = kept.tail
+    if (kept.flow !== undefined) flow = kept.flow.slice()
     entries = entries.slice(0, at + 1).concat(list.slice(from + 1), entries.slice(at + 1).filter(function(one) { return !have[one.k] }))
+    atHome()
     return true
   }
   function move(place, way) {
@@ -432,7 +482,7 @@ Item {
       if (data.skipped) root.say(data.tracks.length + (data.tracks.length === 1 ? " song" : " songs") + ", " + data.skipped + " left out")
     }, function(news) { root.say("Reading " + news.done + " of " + news.total + "…") })
   }
-  readonly property bool idle: !(session ? face.playing : service && service.playing === true)
+  readonly property bool idle: !(session ? (face.playing || face.loading) : service && service.playing === true)
   function receive(songs, how) {
     if (typeof how === "function") how(songs)
     else if (how === "play" || how === "idle" && idle) { if (!playList(songs, 0, "")) { playSpotifyList(songs) } }
@@ -479,25 +529,52 @@ Item {
     next()
   }
   // A link: one song goes where `how` says; a playlist asks first, in the playlist window.
+  // Multiple links pasted back-to-back wait in order so rapid-fire pastes never drop earlier links.
   property var offer: null
+  property var offerQueue: []
+  property var linkQueue: []
   property bool asking: false
   property int askSerial: 0
   function takeLink(url, how) {
     if (!WinampLibrary.youtube) { problem("YouTube is off in SET"); return }
+    linkQueue = linkQueue.concat([{ url: url, how: how }])
+    var total = linkQueue.length + (asking ? 1 : 0)
+    if (!asking) pumpLink()
+    else say("Queued link (" + total + " reading)…")
+  }
+  function pumpLink() {
+    if (asking || !linkQueue.length) return
+    var job = linkQueue[0]
+    linkQueue = linkQueue.slice(1)
     var turn = ++askSerial
     asking = true
-    offer = null
-    say("Asking YouTube…")
-    WinampLibrary.ask({ "do": "yt-look", url: url }, function(ok, data, error) {
+    var left = linkQueue.length
+    say(left ? "Asking YouTube (" + (left + 1) + " left)…" : "Asking YouTube…")
+    WinampLibrary.ask({ "do": "yt-look", url: job.url }, function(ok, data, error) {
       if (turn !== root.askSerial) return
       root.asking = false
-      if (!ok) { root.problem(error); return }
-      root.note = ""
-      if (data.kind === "playlist") { data.how = how; root.offer = data }
-      else { var was = root.idle; root.receive([data.song], how); if (how === "idle" && was) root.say("Playing " + data.song.name) }
+      if (!ok) {
+        root.problem(error)
+      } else if (data.kind === "playlist") {
+        data.how = job.how
+        if (root.offer) root.offerQueue = root.offerQueue.concat([data])
+        else root.offer = data
+      } else {
+        var was = root.idle
+        root.receive([data.song], job.how)
+        if (typeof job.how !== "function") {
+          if (job.how === "idle" && was) root.say("Playing " + data.song.name)
+          else root.say("Queued " + data.song.name)
+        }
+      }
+      if (root.linkQueue.length) root.pumpLink()
     })
   }
-  function forget() { askSerial++; asking = false; offer = null }
+  function nextOffer() {
+    if (offerQueue.length) { offer = offerQueue[0]; offerQueue = offerQueue.slice(1) }
+    else offer = null
+  }
+  function forget() { askSerial++; asking = false; linkQueue = []; offer = null; offerQueue = [] }
 
   // --- likes, whoever has the song ---------------------------------------------------------
   function isLiked(song) {

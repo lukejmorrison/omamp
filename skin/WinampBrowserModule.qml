@@ -250,7 +250,7 @@ WinampFrame {
     else if (k === Qt.Key_End) { cursor = targets.length - 1; if (target) reveal(event) }
     else if (k === Qt.Key_Return || k === Qt.Key_Enter) { if (target) open(rows[target.row], target.col) }
     else if (k === Qt.Key_A && ctrl) model.pickAll("all")
-    else if (k === Qt.Key_Delete && view === "pl") model.remove(model.chosen)
+    else if ((k === Qt.Key_Delete || k === Qt.Key_Backspace) && view === "pl") model.remove(model.chosen)
     else if (k === Qt.Key_Z && ctrl) model.undo()
     else if (k === Qt.Key_C && !event.modifiers || k === Qt.Key_Menu) {
       if (!target) return true
@@ -508,7 +508,7 @@ WinampFrame {
         size: 16
         color: goneArea.containsMouse ? Skin.worn.accent : Skin.worn.dim
         text: "\u00d7"
-        MouseArea { id: goneArea; anchors.fill: parent; anchors.margins: -Skin.wpx(5); hoverEnabled: true; cursorShape: Qt.PointingHandCursor; Accessible.role: Accessible.Button; Accessible.name: "Close"; onClicked: WinampEngine.forget() }
+        MouseArea { id: goneArea; anchors.fill: parent; anchors.margins: -Skin.wpx(5); hoverEnabled: true; cursorShape: Qt.PointingHandCursor; Accessible.role: Accessible.Button; Accessible.name: "Close"; onClicked: WinampEngine.nextOffer() }
       }
       Row {
         x: Skin.wpx(12)

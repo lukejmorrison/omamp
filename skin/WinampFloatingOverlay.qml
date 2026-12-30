@@ -29,6 +29,7 @@ PanelWindow {
   property bool primed: false
   WlrLayershell.keyboardFocus: !shown || aside ? WlrKeyboardFocus.None : primed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
   onBackingWindowVisibleChanged: if (backingWindowVisible) prime.restart(); else primed = false
+  onActiveChanged: if (active && !low.typing) keys.forceActiveFocus()
   Timer { id: prime; interval: 150; onTriggered: { root.primed = true; keys.forceActiveFocus() } }
 
   readonly property bool modal: menu.shown || lyrics.visible || moving
@@ -411,6 +412,7 @@ PanelWindow {
       startY = at.y
       gone = false
       root.lift(what)
+      keys.forceActiveFocus()
     }
     onPositionChanged: function(mouse) {
       if (!pressed || what === "stage" && root.full) return
