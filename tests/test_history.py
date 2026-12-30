@@ -251,7 +251,7 @@ class Command(unittest.TestCase):
             self.run_(*args)
         self.assertEqual([one[1:] for one in self.asked()], [["pause", ""], ["seek", "30"], ["volume", "40"], ["shuffle", "on"], ["repeat", "context"], ["next", ""], ["prev", ""], ["toggle", ""], ["play", ""], ["playUri", "spotify:playlist:p1"]])
         for args in (["volume", "101"], ["volume", "-5"], ["seek", "nan"], ["seek", "77"], ["play", "file:///etc/passwd"], ["queue", "word"]):
-            self.assertNotEqual(subprocess.run([ROOT + "/scripts/omamp", *args], capture_output=True, env=dict(os.environ, OMAMP_SHELL=self.shell)).returncode, 0, args)
+            self.assertNotEqual(subprocess.run([ROOT + "/scripts/omamp", *args], capture_output=True, env=dict(os.environ, OMAMP_SHELL=self.shell, XDG_STATE_HOME=self.room.name)).returncode, 0, args)
 
     def test_queue_and_recent(self):
         # Read live queue (no URIs)
