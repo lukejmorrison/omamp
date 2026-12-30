@@ -257,7 +257,7 @@ def walk(root, stop=None, tell=None):
                 yield path
                 count += 1
                 if tell and (count == 1 or count % 25 == 0 or time.monotonic() - told > 0.15):
-                    tell({"phase": "looking", "found": count, "done": 0, "total": count, "path": path})
+                    tell({"phase": "looking", "found": count, "done": 0, "total": count, "path": where})
                     told = time.monotonic()
                 if count >= MOST_FILES:
                     return
@@ -389,9 +389,10 @@ def index(base, paths, tell=None):
             continue
         if known.get(uri_of(path)) != (stat.st_mtime, stat.st_size):
             todo.append(path)
+    already = len(paths) - len(todo)
     if not todo:
         if tell:
-            tell({"phase": "reading", "found": len(paths), "done": 0, "total": 0, "path": ""})
+            tell({"phase": "reading", "found": len(paths), "done": len(paths), "total": len(paths), "path": ""})
         return 0
     done, ready, last, told = 0, [], time.monotonic(), 0.0
     with concurrent.futures.ThreadPoolExecutor(max(2, min(12, (os.cpu_count() or 4) // 2))) as pool:
@@ -406,7 +407,7 @@ def index(base, paths, tell=None):
                 keep(base, ready)
                 ready, last = [], time.monotonic()
             if tell and (done == 1 or done == len(todo) or time.monotonic() - told > 0.1):
-                tell({"phase": "reading", "found": len(paths), "done": done, "total": len(todo), "path": jobs[work]})
+                tell({"phase": "reading", "found": len(paths), "done": already + done, "total": len(paths), "path": jobs[work]})
                 told = time.monotonic()
     keep(base, ready)
     # A song without a picture takes the one its album has.

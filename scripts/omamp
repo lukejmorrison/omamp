@@ -4,7 +4,7 @@ are on Spotify, in files on this computer or on YouTube.
 
 Play history, local music and mixed playlists are read from this computer. Everything about Spotify is asked of the player that is
 running in the Omarchy shell, which does the asking itself; no sign-in is ever seen here."""
-import argparse, concurrent.futures, contextlib, importlib.util, json, os, re, shutil, sqlite3, subprocess, sys, time
+import argparse, concurrent.futures, contextlib, importlib.util, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, unicodedata
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 
@@ -775,44 +775,108 @@ def search_anywhere(queries, source, limit):
 
 
 class ScanProgress:
-    """One rewriting line on a terminal, in the same green heading style as omarchy update.
-    Silent when stderr is not a terminal, and when the command was asked for JSON."""
+    """A rewriting status line on a terminal, with the green step heading omarchy update uses.
+    Silent when stderr is not a terminal, and when the command was asked for JSON.
+    The spinner keeps moving on its own, so a blocked NAS read still looks alive."""
 
-    frames = "|/-\\"
+    frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
     def __init__(self, stream):
         self.stream = stream
         self.live = stream.isatty()
+        self.lock = threading.Lock()
+        self.news = {"phase": "looking", "found": 0, "done": 0, "total": 0, "path": ""}
         self.frame = 0
-        self.width = 0
+        self.drawn = False
+        self.reading_began = 0.0
+        self.stop = threading.Event()
+        self.thread = None
 
     def start(self):
-        if self.live:
-            self.stream.write("\033[32m\nScanning music\033[0m\n")
-            self.stream.flush()
+        if not self.live:
+            return
+        self.stream.write("\033[32m\nScanning music\033[0m\n")
+        self.stream.flush()
+        self.thread = threading.Thread(target=self._spin, name="omamp-scan-progress", daemon=True)
+        self.thread.start()
 
     def __call__(self, news):
         if not self.live:
             return
-        phase = news.get("phase") or "reading"
-        path = str(news.get("path") or "")
-        if phase == "looking":
-            text = "%d found" % int(news.get("found") or 0)
-        else:
-            text = "%d found · %d read of %d" % (int(news.get("found") or 0), int(news.get("done") or 0), int(news.get("total") or 0))
-        room = max(20, (shutil.get_terminal_size((80, 20)).columns - len(text) - 6))
-        if len(path) > room:
-            path = "…" + path[-(room - 1):]
-        line = "%s  %s%s" % (self.frames[self.frame % len(self.frames)], text, (" · " + path) if path else "")
-        self.frame += 1
-        self.stream.write("\r\033[K" + line)
-        self.stream.flush()
-        self.width = len(line)
+        with self.lock:
+            self.news = dict(news)
+            if news.get("phase") == "reading" and not self.reading_began:
+                self.reading_began = time.monotonic()
+        self._draw()
 
     def close(self):
-        if self.live and self.width:
+        self.stop.set()
+        if self.thread:
+            self.thread.join(1)
+            self.thread = None
+        if self.live and self.drawn:
             self.stream.write("\r\033[K")
             self.stream.flush()
+            self.drawn = False
+
+    def _spin(self):
+        while not self.stop.wait(0.1):
+            self._draw()
+
+    def _draw(self):
+        if not self.live or self.stop.is_set():
+            return
+        with self.lock:
+            news = dict(self.news)
+            frame = self.frames[self.frame % len(self.frames)]
+            self.frame += 1
+            began = self.reading_began
+        line = self._line(frame, news, began)
+        with self.lock:
+            if self.stop.is_set():
+                return
+            self.stream.write("\r\033[K" + line)
+            self.stream.flush()
+            self.drawn = True
+
+    def _line(self, frame, news, began):
+        columns = max(24, shutil.get_terminal_size((80, 20)).columns)
+        path = self._plain(news.get("path") or "")
+        if (news.get("phase") or "looking") == "looking":
+            found = int(news.get("found") or 0)
+            head = "%s Finding music… %s %s" % (frame, self._comma(found), "file" if found == 1 else "files")
+        else:
+            done, total = int(news.get("done") or 0), int(news.get("total") or 0)
+            percent = 0 if total <= 0 else min(100, done * 100 // total)
+            head = "%s %s %3d%%  %s / %s%s" % (frame, self._bar(percent, columns), percent, self._comma(done), self._comma(total), self._eta(done, total, began))
+        room = columns - 1 - len(head) - 3
+        if path and room >= 8:
+            if len(path) > room:
+                path = "…" + path[-(room - 1):]
+            head += " · " + path
+        return head[:columns - 1]
+
+    def _bar(self, percent, columns):
+        width = 16 if columns >= 72 else 10
+        filled = percent * width // 100
+        # pacman on this machine has ILoveCandy: hashes behind C, dots ahead.
+        if filled >= width:
+            return "[" + "#" * width + "]"
+        return "[" + "#" * filled + "C" + "o" * (width - filled - 1) + "]"
+
+    def _eta(self, done, total, began):
+        if not began or done <= 0 or total <= done:
+            return ""
+        left = (time.monotonic() - began) * (total - done) / done
+        if left < 90:
+            return "  ETA %ds" % max(1, int(left))
+        return "  ETA %dm" % max(1, int((left + 30) // 60))
+
+    def _comma(self, value):
+        return "{:,}".format(int(value or 0))
+
+    def _plain(self, path):
+        return "".join(ch if ch.isprintable() and unicodedata.category(ch)[0] != "C" else "?" for ch in str(path))
 
 
 def do_local_scan(args, base):
@@ -1032,6 +1096,9 @@ def main(argv=None):
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        return 130
     except (MusicError, history.HistoryError, sqlite3.Error, OSError, ValueError) as error:
         print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False) if args.json else "%s: %s" % (APP, error), file=sys.stdout if args.json else sys.stderr)
         return 1
