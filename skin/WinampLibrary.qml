@@ -107,7 +107,7 @@ Item {
       if (ok && (data.read || data.gone)) root.revision++
       root.refresh()
     }, function(news) {
-      root.scanNote = "Reading " + news.done + " of " + news.total + "…"
+      root.scanNote = news.phase === "looking" ? "Looking for music…" : "Reading " + news.done + " of " + news.total + "…"
     })
   }
   function addFolder(path) { look({ "do": "add-folder", path: path }) }

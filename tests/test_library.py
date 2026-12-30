@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/omamp-library.py: files on this computer, mixed playlists, likes and YouTube links, with
 a made-up music folder and a made-up yt-dlp; and the commands of the command line that use it."""
-import glob, importlib.util, json, os, pty, select, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, wave
+import glob, importlib.machinery, importlib.util, json, os, pty, select, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, wave
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMMAND = next(ROOT + "/scripts/" + name for name in ("omamp", "omamp") if os.path.exists(ROOT + "/scripts/" + name))
@@ -9,6 +9,10 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("omamp_library", ROOT + "/scripts/omamp-library.py")
 library = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(library)
+cli_loader = importlib.machinery.SourceFileLoader("omamp_cli", COMMAND)
+cli_spec = importlib.util.spec_from_loader(cli_loader.name, cli_loader)
+cli = importlib.util.module_from_spec(cli_spec)
+cli_loader.exec_module(cli)
 
 SHELL = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -93,11 +97,16 @@ class Files(Case):
         news = []
         said = library.scan(self.base, library.add_folder(self.base, self.music), news.append)
         self.assertEqual(said["count"], 9)
-        self.assertTrue(any(one.get("phase") == "looking" and one.get("found") for one in news))
+        looking = [one for one in news if one.get("phase") == "looking"]
+        self.assertTrue(looking)
+        self.assertTrue(all(one["path"].startswith(self.music) and os.path.isdir(one["path"]) for one in looking))
+        self.assertEqual(looking[-1]["found"], said["found"])
         reading = [one for one in news if one.get("phase") == "reading" and one.get("done")]
         self.assertTrue(reading)
-        self.assertEqual(reading[-1]["done"], reading[-1]["total"])
+        self.assertEqual((reading[-1]["done"], reading[-1]["total"], reading[-1]["found"]), (said["found"], said["found"], said["found"]))
         self.assertTrue(reading[-1]["path"].startswith(self.music))
+        # The player still reads done and total while a scan is under way.
+        self.assertTrue(all("done" in one and "total" in one for one in news))
 
     def test_drive_unplugged(self):
         self.scan()
@@ -289,6 +298,13 @@ class Command(Case):
         self.assertIn("music folder", self.run_("local", "scan", code=1)["error"])
         self.assertEqual(self.run_("local", "scan", self.music)["count"], 9)
         self.assertEqual((len(self.run_("local", "list", "--limit", "4")["tracks"]), self.run_("local", "list")["total"]), (4, 9))
+        self.assertIn(["control", "library", ""], self.asked())
+        found = self.run_("search", "neon", "--source", "all")
+        self.assertEqual(([one["source"] for one in found["tracks"]], list(found["problems"])), (["local"] * 3 + ["youtube"] * 3, ["spotify"]))
+        self.run_("search", "neon", "--source", "spotify", code=1)
+
+    def test_scan_cli_progress(self):
+        self.assertEqual(self.run_("local", "scan", self.music)["count"], 9)
         # JSON stays JSON: no progress heading on stdout or stderr.
         again = subprocess.run([COMMAND, "local", "scan", "--db", self.dir + "/history.db", "--json"], capture_output=True, text=True, env=dict(os.environ, OMAMP_SHELL=self.shell))
         self.assertEqual(again.returncode, 0, again.stderr)
@@ -299,9 +315,43 @@ class Command(Case):
         self.assertEqual(plain.returncode, 0, plain.stderr)
         self.assertIn("songs", plain.stdout)
         self.assertEqual(plain.stderr, "")
-        # On a terminal the scan draws a rewriting progress line, then the summary.
+        drawn, out = self.scan_on_terminal(self.music)
+        self.assertIn("Scanning music", drawn)
+        self.assertIn("Finding music", drawn)
+        self.assertRegex(drawn, r"\d+%")
+        self.assertIn(" / ", drawn)
+        self.assertIn("songs", out)
+        self.assertNotIn("Scanning music", out)
+
+    def test_scan_progress_line(self):
+        class Sink:
+            def isatty(self): return True
+            def write(self, text): self.seen = getattr(self, "seen", "") + text
+            def flush(self): pass
+        progress = cli.ScanProgress(Sink())
+        looking = progress._line("⠋", {"phase": "looking", "found": 1, "path": self.music + "/Album"}, 0)
+        self.assertIn("Finding music… 1 file", looking)
+        self.assertIn(self.music + "/Album", looking)
+        reading = progress._line("⠋", {"phase": "reading", "done": 1800, "total": 9102, "path": "Artist/Album/track.flac"}, time.monotonic() - 10)
+        self.assertIn("1,800 / 9,102", reading)
+        self.assertIn("%", reading)
+        self.assertIn("ETA", reading)
+        self.assertIn("[", reading)
+        dirty = progress._line("⠋", {"phase": "reading", "done": 1, "total": 2, "path": "bad\x1b[31mname.mp3"}, time.monotonic() - 1)
+        self.assertNotIn("\x1b", dirty)
+        self.assertIn("bad?[31mname.mp3", dirty)
+        kept = shutil.get_terminal_size
+        try:
+            shutil.get_terminal_size = lambda fallback=(80, 20): os.terminal_size((40, 20))
+            short = progress._line("⠋", {"phase": "reading", "done": 12, "total": 900, "path": "/mnt/nas/" + "very-long-folder/" * 8 + "song.flac"}, time.monotonic() - 5)
+        finally:
+            shutil.get_terminal_size = kept
+        self.assertLessEqual(len(short), 39)
+        self.assertNotIn("\n", short)
+
+    def scan_on_terminal(self, folder):
         master, slave = pty.openpty()
-        shown = subprocess.Popen([COMMAND, "local", "scan", self.music, "--db", self.dir + "/history.db"], stdout=subprocess.PIPE, stderr=slave, text=True, env=dict(os.environ, OMAMP_SHELL=self.shell, TERM="xterm"))
+        shown = subprocess.Popen([COMMAND, "local", "scan", folder, "--db", self.dir + "/history.db"], stdout=subprocess.PIPE, stderr=slave, text=True, env=dict(os.environ, OMAMP_SHELL=self.shell, TERM="xterm"))
         os.close(slave)
         drawn = b""
         deadline = time.time() + 20
@@ -320,15 +370,7 @@ class Command(Case):
         out, _ = shown.communicate(timeout=10)
         os.close(master)
         self.assertEqual(shown.returncode, 0, out)
-        text = drawn.decode("utf-8", "replace")
-        self.assertIn("Scanning music", text)
-        self.assertIn("Finding music", text)
-        self.assertIn("%", text)
-        self.assertIn("songs", out)
-        self.assertIn(["control", "library", ""], self.asked())
-        found = self.run_("search", "neon", "--source", "all")
-        self.assertEqual(([one["source"] for one in found["tracks"]], list(found["problems"])), (["local"] * 3 + ["youtube"] * 3, ["spotify"]))
-        self.run_("search", "neon", "--source", "spotify", code=1)
+        return drawn.decode("utf-8", "replace"), out
 
     def test_play_and_queue(self):
         self.assertEqual(self.run_("play", self.music + "/Neon/01 First.flac")["songs"], 3)

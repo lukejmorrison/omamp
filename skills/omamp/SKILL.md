@@ -37,7 +37,7 @@ omamp track "words or ID" --json                   # one song's plays, skips, st
 omamp track ID --rate 5 --note "the bass line"
 
 omamp search "q1" --source all|spotify|local|youtube --json   # Spotify alone when --source is left out
-omamp local scan [FOLDER]                          # read new and changed files; a FOLDER is watched from then on
+omamp local scan [FOLDER]                          # read new and changed files; a FOLDER is watched from then on. A terminal shows progress; --json stays quiet
 omamp local list --limit 50 --json
 omamp yt search "words" --limit 10 --json
 omamp yt import LINK [--name "Name"]               # a YouTube playlist, kept as a playlist here
