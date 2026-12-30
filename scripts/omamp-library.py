@@ -807,13 +807,25 @@ def youtube_song(said):
 
 
 def youtube_list(name, first=""):
-    # A mix is made for one video and only answers together with it.
-    mix = name.startswith("RD") and first
-    said = ask_youtube("--flat-playlist", "--playlist-end", str(MOST_LIST), "-J", address="https://www.youtube.com/watch?v=%s&list=%s" % (first, name) if mix else "https://www.youtube.com/playlist?list=" + name)
+    # A YouTube Mix (RD...) only answers with a seed video (?v=...&list=RD...) or &playnext=1,
+    # and is an endless radio stream so cap it cleanly at 50 tracks.
+    if not first and name.startswith("RD"):
+        m = re.fullmatch(r"RD(?:AMVM|MM)?([A-Za-z0-9_-]{11})", name)
+        if m:
+            first = m.group(1)
+    mix = name.startswith("RD")
+    cap = 50 if mix else MOST_LIST
+    if mix and first:
+        url = "https://www.youtube.com/watch?v=%s&list=%s" % (first, name)
+    elif mix:
+        url = "https://www.youtube.com/playlist?list=%s&playnext=1" % name
+    else:
+        url = "https://www.youtube.com/playlist?list=" + name
+    said = ask_youtube("--flat-playlist", "--playlist-end", str(cap), "-J", address=url)
     tracks = [one for one in map(youtube_song, [row for row in said.get("entries") or [] if isinstance(row, dict)]) if one]
     if not tracks:
         raise LibraryError("There is nothing to play in that playlist.")
-    return {"kind": "playlist", "title": clean(said.get("title"), 100) or "YouTube playlist", "list": name, "video": first, "url": "https://www.youtube.com/playlist?list=" + name if not mix else "https://www.youtube.com/watch?v=%s&list=%s" % (first, name),
+    return {"kind": "playlist", "title": clean(said.get("title"), 100) or "YouTube playlist", "list": name, "video": first, "url": url,
             "tracks": tracks, "total": whole(said.get("playlist_count")) or len(tracks)}
 
 
