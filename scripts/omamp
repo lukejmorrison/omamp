@@ -890,7 +890,7 @@ def do_local_scan(args, base):
             folders = library.folders(kept)
             if not folders:
                 raise MusicError("There is no music folder yet. Name one: %s local scan FOLDER" % APP)
-            said = library.scan(kept, tell=progress)
+            said = library.scan(kept, progress=progress)
             folders = library.folders(kept)
     finally:
         if progress:

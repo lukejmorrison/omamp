@@ -567,7 +567,7 @@ Item {
       WinampLibrary.refresh()
       root.receive(data.tracks, how)
       if (data.skipped) root.say(data.tracks.length + (data.tracks.length === 1 ? " song" : " songs") + ", " + data.skipped + " left out")
-    }, function(news) { root.say(news.phase === "looking" ? "Looking for music…" : "Reading " + news.done + " of " + news.total + "…") })
+    }, function(news) { root.say("Reading " + news.done + " of " + news.total + "…") })
   }
   readonly property bool idle: !(session ? (face.playing || face.loading) : service && service.playing === true)
   function receive(songs, how, whole) {

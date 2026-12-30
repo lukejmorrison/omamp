@@ -242,29 +242,29 @@ def is_sound(path):
     return path.lower().endswith(SOUND) and not os.path.basename(path).startswith("._")
 
 
-def walk(root, stop=None, tell=None):
+def walk(root, stop=None, progress=None):
     """Music files below a folder. Links to folders are not followed, so no loop has an end to find."""
     count = 0
     told = 0.0
     for where, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(one for one in dirs if not one.startswith("."))
-        if tell and time.monotonic() - told > 0.15:
-            tell({"phase": "looking", "found": count, "done": 0, "total": count, "path": where})
+        if progress and time.monotonic() - told > 0.15:
+            progress({"phase": "looking", "found": count, "done": 0, "total": count, "path": where})
             told = time.monotonic()
         for one in sorted(files):
             path = os.path.join(where, one)
             if is_sound(path) and os.path.isfile(path):
                 yield path
                 count += 1
-                if tell and (count == 1 or count % 25 == 0 or time.monotonic() - told > 0.15):
-                    tell({"phase": "looking", "found": count, "done": 0, "total": count, "path": where})
+                if progress and (count == 1 or count % 25 == 0 or time.monotonic() - told > 0.15):
+                    progress({"phase": "looking", "found": count, "done": 0, "total": count, "path": where})
                     told = time.monotonic()
                 if count >= MOST_FILES:
                     return
         if stop and stop():
             return
-    if tell:
-        tell({"phase": "looking", "found": count, "done": 0, "total": count, "path": root})
+    if progress:
+        progress({"phase": "looking", "found": count, "done": 0, "total": count, "path": root})
 
 
 def probe(path):
@@ -378,7 +378,7 @@ def keep(base, rows):
         base.executemany("INSERT OR REPLACE INTO local_tracks(%s) VALUES(%s)" % (",".join(names), ",".join(":" + one for one in names)), rows)
 
 
-def index(base, paths, tell=None):
+def index(base, paths, tell=None, progress=None):
     """Reads the files that are new or have changed. Returns how many were read."""
     known = {row["uri"]: (row["mtime"], row["size"]) for row in base.execute("SELECT uri, mtime, size FROM local_tracks")}
     todo = []
@@ -391,8 +391,8 @@ def index(base, paths, tell=None):
             todo.append(path)
     already = len(paths) - len(todo)
     if not todo:
-        if tell:
-            tell({"phase": "reading", "found": len(paths), "done": len(paths), "total": len(paths), "path": ""})
+        if progress:
+            progress({"phase": "reading", "found": len(paths), "done": len(paths), "total": len(paths), "path": ""})
         return 0
     done, ready, last, told = 0, [], time.monotonic(), 0.0
     with concurrent.futures.ThreadPoolExecutor(max(2, min(12, (os.cpu_count() or 4) // 2))) as pool:
@@ -406,8 +406,10 @@ def index(base, paths, tell=None):
             if len(ready) >= 200 or time.monotonic() - last > 0.7:
                 keep(base, ready)
                 ready, last = [], time.monotonic()
-            if tell and (done == 1 or done == len(todo) or time.monotonic() - told > 0.1):
-                tell({"phase": "reading", "found": len(paths), "done": already + done, "total": len(paths), "path": jobs[work]})
+                if tell:
+                    tell({"done": done, "total": len(todo)})
+            if progress and (done == 1 or done == len(todo) or time.monotonic() - told > 0.1):
+                progress({"phase": "reading", "found": len(paths), "done": already + done, "total": len(paths), "path": jobs[work]})
                 told = time.monotonic()
     keep(base, ready)
     # A song without a picture takes the one its album has.
@@ -416,7 +418,7 @@ def index(base, paths, tell=None):
     return done
 
 
-def scan(base, only=None, tell=None):
+def scan(base, only=None, tell=None, progress=None):
     """Looks through the watched folders, or one of them. A folder that is not there now (a drive
     that is not plugged in) keeps its songs."""
     began, roots = time.monotonic(), [only] if only else [one["path"] for one in folders(base)]
@@ -424,12 +426,12 @@ def scan(base, only=None, tell=None):
     for root in roots:
         if os.path.isdir(root):
             looked.append(root)
-            paths += walk(root, tell=tell)
+            paths += walk(root, progress=progress)
     paths = list(dict.fromkeys(paths))
     there = {uri_of(path) for path in paths}
-    if tell:
-        tell({"phase": "reading", "found": len(paths), "done": 0, "total": len(paths), "path": ""})
-    read = index(base, paths, tell)
+    if progress:
+        progress({"phase": "reading", "found": len(paths), "done": 0, "total": len(paths), "path": ""})
+    read = index(base, paths, tell, progress)
     gone = []
     for root in looked:
         inside = under(shown(root))

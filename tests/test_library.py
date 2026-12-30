@@ -95,7 +95,7 @@ class Files(Case):
 
     def test_scan_progress(self):
         news = []
-        said = library.scan(self.base, library.add_folder(self.base, self.music), news.append)
+        said = library.scan(self.base, library.add_folder(self.base, self.music), progress=news.append)
         self.assertEqual(said["count"], 9)
         looking = [one for one in news if one.get("phase") == "looking"]
         self.assertTrue(looking)
@@ -105,8 +105,21 @@ class Files(Case):
         self.assertTrue(reading)
         self.assertEqual((reading[-1]["done"], reading[-1]["total"], reading[-1]["found"]), (said["found"], said["found"], said["found"]))
         self.assertTrue(reading[-1]["path"].startswith(self.music))
-        # The player still reads done and total while a scan is under way.
-        self.assertTrue(all("done" in one and "total" in one for one in news))
+        # The player callback stays the old {done, total} events. Those fire only when a
+        # batch is kept, so this needs more new files than one batch holds.
+        extra = self.dir + "/tell-batch"
+        os.mkdir(extra)
+        for number in range(201):
+            with wave.open("%s/%03d.wav" % (extra, number), "wb") as file:
+                file.setparams((1, 2, 8000, 0, "NONE", "")); file.writeframes(b"\0\1" * 80)
+        player = []
+        try:
+            library.scan(self.base, library.add_folder(self.base, extra), tell=player.append)
+        finally:
+            library.remove_folder(self.base, extra)
+        self.assertTrue(player)
+        self.assertTrue(all(set(one) == {"done", "total"} for one in player))
+        self.assertTrue(all(0 < one["done"] <= one["total"] for one in player))
 
     def test_drive_unplugged(self):
         self.scan()
