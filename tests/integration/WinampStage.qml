@@ -13,10 +13,10 @@ ShellRoot {
     id: host
     function serviceFor() { return service }
     function hide() { panel.close() }
-    property var barConfig: ({layout: {centerEnd: [{id: "quickshell.spotify"}]}})
+    property var barConfig: ({layout: {centerEnd: [{id: "itskaitou.omamp"}]}})
   }
-  Plugin.Service { id: service; shell: host; manifest: ({id: "quickshell.spotify"}) }
-  Plugin.Panel { id: panel; shell: host; service: service; manifest: ({id: "quickshell.spotify"}) }
+  Plugin.Service { id: service; shell: host; manifest: ({id: "itskaitou.omamp"}) }
+  Plugin.Panel { id: panel; shell: host; service: service; manifest: ({id: "itskaitou.omamp"}) }
 
   QtObject {
     id: fake

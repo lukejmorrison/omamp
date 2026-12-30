@@ -13,10 +13,10 @@ import "Api.js" as Api
 BarWidget {
   id: root
 
-  moduleName: "quickshell.spotify"
+  moduleName: "itskaitou.omamp"
 
   readonly property var spotifyService: bar && bar.shell
-    ? bar.shell.serviceFor("quickshell.spotify") : null
+    ? bar.shell.serviceFor("itskaitou.omamp") : null
   // What plays: Spotify, or this computer with a file or a YouTube song, which answers the same way.
   readonly property var spotify: WinampEngine.session ? WinampEngine.face : spotifyService
   readonly property color foreground: bar && !Skin.on ? bar.foreground : Theme.Color.foreground
@@ -277,14 +277,14 @@ BarWidget {
       // Remap an existing full player onto the workspace containing this bar.
       // Splitting hide and summon across event-loop turns lets Wayland finish
       // unmapping the old surface before the shell opens it here.
-      bar.shell.hide("quickshell.spotify")
+      bar.shell.hide("itskaitou.omamp")
       Qt.callLater(function() {
         if (root.bar && root.bar.shell)
-          root.bar.shell.summon("quickshell.spotify", encoded)
+          root.bar.shell.summon("itskaitou.omamp", encoded)
       })
     } else if (payload && typeof bar.shell.summon === "function")
-      bar.shell.summon("quickshell.spotify", encoded)
-    else bar.shell.toggle("quickshell.spotify", encoded)
+      bar.shell.summon("itskaitou.omamp", encoded)
+    else bar.shell.toggle("itskaitou.omamp", encoded)
   }
 
   function openCurrentArtist() {

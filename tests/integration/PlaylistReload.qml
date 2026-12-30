@@ -9,9 +9,9 @@ ShellRoot {
   QtObject {
     id: host
     function serviceFor(moduleName) { return service }
-    property var barConfig: ({layout: {centerEnd: [{id: "quickshell.spotify", clientId: "invalid"}]}})
+    property var barConfig: ({layout: {centerEnd: [{id: "itskaitou.omamp", clientId: "invalid"}]}})
   }
-  Plugin.Service { id: service; shell: host; manifest: ({id: "quickshell.spotify"}) }
+  Plugin.Service { id: service; shell: host; manifest: ({id: "itskaitou.omamp"}) }
   Plugin.Removals { id: removals; service: service; wait: 30 }
   property var api: null
   property int least: 100000

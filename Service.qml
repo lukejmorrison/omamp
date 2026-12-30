@@ -21,7 +21,7 @@ Item {
   property var pluginRegistry: null
 
   readonly property string pluginId: manifest && manifest.id
-    ? String(manifest.id) : "quickshell.spotify"
+    ? String(manifest.id) : "itskaitou.omamp"
   readonly property string pluginDir: {
     var url = String(Qt.resolvedUrl("./"))
     return url.indexOf("file://") === 0
@@ -2910,7 +2910,7 @@ Item {
       ? surface[method]() : "unavailable"
   }
   IpcHandler {
-    target: "quickshell.spotify.player"
+    target: "itskaitou.omamp.player"
     function configuredPlayer(): string { return root.shortcutPlayer }
     function togglePlayer(): string { return root.invokePlayerShortcut("toggleConfiguredPlayerShortcut") }
     function toggleMiniPlayer(): string { return root.invokePlayerShortcut("toggleMiniPlayerShortcut") }

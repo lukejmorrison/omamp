@@ -11,14 +11,14 @@ ShellRoot {
     id: host
     function serviceFor() { return service }
     function hide() { slot.active = false }
-    property var barConfig: ({layout: {centerEnd: [{id: "quickshell.spotify"}]}})
+    property var barConfig: ({layout: {centerEnd: [{id: "itskaitou.omamp"}]}})
   }
-  Plugin.Service { id: service; shell: host; manifest: ({id: "quickshell.spotify"}) }
+  Plugin.Service { id: service; shell: host; manifest: ({id: "itskaitou.omamp"}) }
   // The real shell makes the panel when it is asked for and throws it away when it closes.
   Loader {
     id: slot
     active: false
-    sourceComponent: Plugin.Panel { shell: host; service: root.player; manifest: ({id: "quickshell.spotify"}) }
+    sourceComponent: Plugin.Panel { shell: host; service: root.player; manifest: ({id: "itskaitou.omamp"}) }
     onLoaded: { root.watch(item); item.currentTab = "library"; item.open("{}") }
   }
   function check(ok, why) { if (!ok) { console.error("WINAMP_OPEN_FAIL", why); Qt.exit(1) } }

@@ -98,7 +98,7 @@ Item {
   property string createPlaylistName: ""
 
   readonly property string pluginId: manifest && manifest.id
-    ? String(manifest.id) : "quickshell.spotify"
+    ? String(manifest.id) : "itskaitou.omamp"
   readonly property string lyricsRequestKey: "spotify-panel-lyrics"
   readonly property color foreground: Theme.Color.foreground
   readonly property color background: Theme.Color.background
@@ -5163,7 +5163,7 @@ Item {
   }
 
   IpcHandler {
-    target: "quickshell.spotify.winamp"
+    target: "itskaitou.omamp.winamp"
     function toggleFloat(cx: real, cy: real): string {
       if (!root.opened || !root.winampOn) return "pass"
       if (root.winampFloating) {

@@ -10,10 +10,10 @@ ShellRoot {
   QtObject {
     id: host
     function serviceFor(moduleName) { return spotifyService }
-    property var barConfig: ({layout: {centerEnd: [{id: "quickshell.spotify", clientId: "invalid"}]}})
+    property var barConfig: ({layout: {centerEnd: [{id: "itskaitou.omamp", clientId: "invalid"}]}})
   }
-  Plugin.Service { id: spotifyService; shell: host; manifest: ({id: "quickshell.spotify"}) }
-  Plugin.Panel { id: panel; shell: host; service: spotifyService; manifest: ({id: "quickshell.spotify"}) }
+  Plugin.Service { id: spotifyService; shell: host; manifest: ({id: "itskaitou.omamp"}) }
+  Plugin.Panel { id: panel; shell: host; service: spotifyService; manifest: ({id: "itskaitou.omamp"}) }
   function check(ok, why) { if (!ok) { console.error("SKIN_BRAND_FAIL", why); Qt.exit(1) } }
   function find(item, name) {
     if (item.objectName === name) return item
